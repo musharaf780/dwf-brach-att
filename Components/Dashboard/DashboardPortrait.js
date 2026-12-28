@@ -45,6 +45,7 @@ import {
   getPushedRecordsCount,
 } from '../../DB/EmployeePushedShifts';
 import { ShowToast } from '../ShowToast';
+import { DiagnosticType, logEvent } from '../../Diagnostics';
 import ApiConstants from '../../Constants/ApiConstants';
 import PushRecordsToServerModal from '../PushRecordsToServerModal';
 import NetInfo from '@react-native-community/netinfo';
@@ -81,6 +82,19 @@ const DashboardPortrait = props => {
 
   const dispatch = useDispatch();
 
+  // Also records the popup closing because the user was sent to Login.
+  useEffect(() => {
+    if (!showCameraPopup) return;
+    const openedAt = Date.now();
+    const employee_id = selectedEmployeeRef.current?.id;
+    logEvent(DiagnosticType.POPUP_OPENED, { employee_id });
+    return () =>
+      logEvent(DiagnosticType.POPUP_CLOSED, {
+        employee_id,
+        open_ms: Date.now() - openedAt,
+      });
+  }, [showCameraPopup]);
+
   const SyncEmployeeList = () => {
     dispatch(
       EmployeeDataAction.EmployeeListDataAction(loginSuccess.access_token),
@@ -99,14 +113,27 @@ const DashboardPortrait = props => {
 
 
   const capturePhoto = async () => {
-    if (isCapturingRef.current) return;
+    const employee_id = selectedEmployeeRef.current?.id;
+    if (isCapturingRef.current) {
+      logEvent(DiagnosticType.CAPTURE_IGNORED, {
+        employee_id,
+        reason: 'previous capture has not finished',
+      });
+      return;
+    }
     isCapturingRef.current = true;
 
     if (camera.current == null) {
       isCapturingRef.current = false;
+      logEvent(DiagnosticType.CAPTURE_IGNORED, {
+        employee_id,
+        reason: 'camera not ready',
+      });
       return;
     }
 
+    const captureStartedAt = Date.now();
+    logEvent(DiagnosticType.CAPTURE_STARTED, { employee_id });
     try {
       const photo = await camera.current.takePhoto({
         flash: 'off',
@@ -131,8 +158,18 @@ const DashboardPortrait = props => {
       const base64 = await RNFS.readFile(compressed.path, 'base64');
 
       setImageString(base64);
+      logEvent(DiagnosticType.IMAGE_GENERATED, {
+        employee_id,
+        file: compressed.path,
+        width: compressed.width,
+        height: compressed.height,
+        file_bytes: compressed.size,
+        base64_length: base64?.length,
+        duration_ms: Date.now() - captureStartedAt,
+      });
     } catch (error) {
       console.log('Error capturing photo:', error);
+      logEvent(DiagnosticType.CAPTURE_FAILED, { employee_id, error });
     } finally {
       isCapturingRef.current = false;
     }
@@ -149,11 +186,19 @@ const DashboardPortrait = props => {
   };
 
   const ProceedHandler = async () => {
-    if (isProcessingRef.current) return;
+    if (isProcessingRef.current) {
+      logEvent(DiagnosticType.PROCEED_IGNORED, {
+        reason: 'previous save has not finished',
+      });
+      return;
+    }
     isProcessingRef.current = true;
 
     const employee = selectedEmployeeRef.current;
     if (!employee?.id) {
+      logEvent(DiagnosticType.PROCEED_IGNORED, {
+        reason: 'no employee selected',
+      });
       ShowToast('error', 'Employee', 'No employee selected');
       isProcessingRef.current = false;
       return;
@@ -195,7 +240,20 @@ const DashboardPortrait = props => {
           },
         };
 
+        const attendance = {
+          employee_id: data.employee_id,
+          employee_name: data.emp_name,
+          action: data.api_call_for,
+          last_sync_seq: data.last_sync_seq,
+          base64_length: imageString?.length,
+        };
+        logEvent(DiagnosticType.PROCEED_STARTED, attendance);
+
         const insertResult = await insertAttendanceRecord(data);
+        logEvent(DiagnosticType.ATTENDANCE_SAVED, {
+          ...attendance,
+          local_id: insertResult?.insertId,
+        });
 
         if (insertResult) {
           toggleEmployeeCheckIn(employee.id);
@@ -209,6 +267,10 @@ const DashboardPortrait = props => {
           );
         }
       } catch (error) {
+        logEvent(DiagnosticType.ATTENDANCE_SAVE_FAILED, {
+          employee_id: employee.id,
+          error,
+        });
         setImageString(null);
         selectedEmployeeRef.current = null;
         setShowCameraPopup(false);
@@ -238,12 +300,14 @@ const DashboardPortrait = props => {
         : PERMISSIONS.ANDROID.CAMERA;
 
     const status = await check(permission);
+    logEvent(DiagnosticType.CAMERA_PERMISSION, { status });
 
     if (status === RESULTS.GRANTED) {
       setShowCameraPopup(true);
       ShowToast('success', 'Camera', 'Camera permission already granted');
     } else {
       const result = await request(permission);
+      logEvent(DiagnosticType.CAMERA_PERMISSION, { requested: result });
       if (result === RESULTS.GRANTED) {
         setShowCameraPopup(true);
         ShowToast(
@@ -271,6 +335,7 @@ const DashboardPortrait = props => {
         : PERMISSIONS.ANDROID.CAMERA;
 
     const status = await check(permission);
+    logEvent(DiagnosticType.CAMERA_PERMISSION, { status });
 
     if (status === RESULTS.GRANTED) {
       setShowCameraPopup(true);
@@ -529,6 +594,10 @@ const DashboardPortrait = props => {
         .then(async response => {
           const result = await response.json().catch(() => null);
           if (response.status !== 200) {
+            logEvent(DiagnosticType.SESSION_CHECK_FAILED, {
+              checked_by: 'phone dashboard',
+              status: response.status,
+            });
 
             props.logoutPress()
 
@@ -818,6 +887,9 @@ const DashboardPortrait = props => {
                 device={deviceFront}
                 isActive={showCameraPopup}
                 photo={true}
+                onError={error =>
+                  logEvent(DiagnosticType.CAMERA_ERROR, { error })
+                }
               />
             </View>
           )}

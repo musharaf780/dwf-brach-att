@@ -7,6 +7,7 @@ import {
 } from '../Constants/EmployeeDataConst';
 import { clearPendingAttendanceRecords } from '../../DB/EmployeePendingShift';
 import { insertPushedAttendanceRecord } from '../../DB/EmployeePushedShifts';
+import { DiagnosticType, logEvent } from '../../Diagnostics';
 
 export const GetAllEmployeeFromLocalDB = () => {
   return async dispatch => {
@@ -75,6 +76,12 @@ export const EmployeeListDataAction = token => {
 
 export const PendingShiftPostToServerAction = (token, data, loader) => {
   return async dispatch => {
+    const push = {
+      started_by: loader ? 'user' : 'app',
+      count: data?.length,
+      sequences: data?.map(record => record.last_sync_seq),
+    };
+    logEvent(DiagnosticType.PUSH_STARTED, push);
     try {
       if (loader) {
         dispatch({
@@ -97,6 +104,10 @@ export const PendingShiftPostToServerAction = (token, data, loader) => {
       const result = await response.json();
 
       if (result?.record_id) {
+        logEvent(DiagnosticType.PUSH_SUCCESS, {
+          ...push,
+          record_id: result.record_id,
+        });
         dispatch({
           type: PendingShiftPostToServerActionConst.PENDING_SHIFT_POST_SUCC,
           status: {
@@ -110,8 +121,22 @@ export const PendingShiftPostToServerAction = (token, data, loader) => {
           await insertPushedAttendanceRecord(record);
         }
 
-        await clearPendingAttendanceRecords();
+        await clearPendingAttendanceRecords(
+          // More deleted than sent means attendance was lost.
+          deleted =>
+            logEvent(DiagnosticType.PENDING_RECORDS_DELETED, {
+              sent: data.length,
+              deleted: deleted?.rowsAffected,
+            }),
+          error =>
+            logEvent(DiagnosticType.PENDING_RECORDS_DELETED, { error }),
+        );
       } else {
+        logEvent(DiagnosticType.PUSH_FAILED, {
+          ...push,
+          status: response.status,
+          response: result,
+        });
         dispatch({
           type: PendingShiftPostToServerActionConst.PENDING_SHIFT_POST_FAIL,
           status: {
@@ -122,6 +147,7 @@ export const PendingShiftPostToServerAction = (token, data, loader) => {
         });
       }
     } catch (error) {
+      logEvent(DiagnosticType.PUSH_FAILED, { ...push, error });
       dispatch({
         type: PendingShiftPostToServerActionConst.PENDING_SHIFT_POST_FAIL,
         status: {

@@ -3,6 +3,7 @@
  */
 
 import 'react-native-gesture-handler';
+import './Diagnostics/install';
 import { enableScreens } from 'react-native-screens';
 // Workaround: react-native-screens' native RNSScreen Fabric component crashes on
 // launch under the New Architecture with RN 0.80 (RNSScreenComponentDescriptor

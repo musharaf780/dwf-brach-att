@@ -7,6 +7,7 @@ import { useDispatch } from 'react-redux';
 import { useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import ApiConstants from '../Constants/ApiConstants';
+import { DiagnosticType, logEvent } from '../Diagnostics';
 
 const SplashScreen = props => {
   const { isTablet, loginSuccess } = useSelector(state => state.auth);
@@ -32,6 +33,10 @@ const SplashScreen = props => {
         .then(async response => {
           const result = await response.json().catch(() => null);
           if (response.status !== 200) {
+            logEvent(DiagnosticType.SESSION_CHECK_FAILED, {
+              checked_by: 'DashboardScreen',
+              status: response.status,
+            });
             dispatch(AuthAction.UserLogoutAction(loginSuccess?.user_id, loginSuccess?.access_token));
             props.navigation.replace('LoginScreen');
           }

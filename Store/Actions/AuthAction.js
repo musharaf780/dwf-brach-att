@@ -12,6 +12,7 @@ import {
   updateAuthData,
   getAuthData,
 } from '../../DB/AuthDatabse';
+import { DiagnosticType, logEvent } from '../../Diagnostics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { clearEmployees } from '../../DB/EmployeeList';
 import { EmployeeListDataActionConst } from '../Constants/EmployeeDataConst';
@@ -74,6 +75,8 @@ const LogoutDevice = async (userId, token) => {
 
 export const UserLogoutAction = (userId, token) => {
   return async dispatch => {
+    // Logged first, while the user is still known.
+    logEvent(DiagnosticType.LOGOUT, { user_id: userId });
     try {
       dispatch({ type: UserLoginActionConst.USER_LOGOUT });
       dispatch({ type: EmployeeListDataActionConst.EMPLOYE_LIST_CLEAN });
@@ -98,20 +101,29 @@ export const UserLoginAction = info => {
 
   return async dispatch => {
     dispatch({ type: UserLoginActionConst.USER_LOGIN_REQ });
-    var requestOptions = {
-      method: 'GET',
+    const fields = {
+      client_id: ApiConstants.Client_id,
+      client_secret: ApiConstants.Client_secret,
+      ...(Type === 'user'
+        ? { username: info.email?.trim() }
+        : { iqama_no: info.email }),
+      password: info.password,
+      password_type: 'request-body',
+      grant_type: 'password',
+      login_type: Type,
+      db: ApiConstants.DatabaseName,
+    };
+    const requestOptions = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: Object.keys(fields)
+        .map(key => `${key}=${encodeURIComponent(fields[key])}`)
+        .join('&'),
       redirect: 'follow',
     };
 
     fetch(
-      `${ApiConstants.BaseUrl}/authentication/oauth2/token?client_id=${ApiConstants.Client_id
-      }&client_secret=${ApiConstants.Client_secret}&${Type === 'user'
-        ? `username=${info.email?.trim()}`
-        : `iqama_no=${info.email}`
-      }&password=${info.password
-      }&password_type=request-body&grant_type=password&login_type=${Type === 'user' ? 'user' : 'iqama'
-      }&db=${ApiConstants.DatabaseName}`,
-
+      `${ApiConstants.BaseUrl}/authentication/oauth2/token`,
       requestOptions,
     )
       .then(response => response.json())

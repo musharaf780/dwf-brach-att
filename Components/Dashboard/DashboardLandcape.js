@@ -40,10 +40,16 @@ import {
 } from '../../DB/EmployeePendingShift';
 import CameraPopupLandscape from './CameraPopup/CameraPopupLandscape';
 import { ShowToast } from '../ShowToast';
+import { DiagnosticType, logEvent } from '../../Diagnostics';
+import {
+  clearDiagnosticLogs,
+  getAllDiagnosticLogs,
+} from '../../DB/DiagnosticLogs';
 import PushRecordsToServerModal from '../PushRecordsToServerModal';
 import ApiConstants from '../../Constants/ApiConstants';
 import DeviceInfo from 'react-native-device-info';
 import NetInfo from '@react-native-community/netinfo';
+import { Button } from 'react-native';
 const DashboardLandcape = props => {
   const { loginSuccess, userInformation } = useSelector(state => state.auth);
   const {
@@ -64,9 +70,54 @@ const DashboardLandcape = props => {
   const [showCameraPopup, setShowCameraPopup] = useState(false);
   const selectedEmployeeRef = useRef(null);
   const deviceFront = useCameraDevice('front');
+  // Never true in a release build.
+  const useFakeCamera = __DEV__ && !deviceFront;
   const [search, setSearch] = useState('');
 
   const dispatch = useDispatch();
+
+  // Also records the popup closing because the user was sent to Login.
+  useEffect(() => {
+    if (!showCameraPopup) return;
+    const openedAt = Date.now();
+    const employee_id = selectedEmployeeRef.current?.id;
+    logEvent(DiagnosticType.POPUP_OPENED, { employee_id });
+    return () =>
+      logEvent(DiagnosticType.POPUP_CLOSED, {
+        employee_id,
+        open_ms: Date.now() - openedAt,
+      });
+  }, [showCameraPopup]);
+
+  // Prints every diagnostic row as one list in the console.
+  const showDiagnosticLogs = async () => {
+    const logs = await getAllDiagnosticLogs();
+    console.log(JSON.stringify(logs));
+  };
+
+  const clearDiagnosticData = () => {
+    Alert.alert(
+      'Clear diagnostic data',
+      'This deletes all diagnostic logs on this device. Attendance records are not affected.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear',
+          style: 'destructive',
+          onPress: async () => {
+            const cleared = await clearDiagnosticLogs();
+            ShowToast(
+              cleared ? 'success' : 'error',
+              'Diagnostic data',
+              cleared
+                ? 'Diagnostic data cleared'
+                : 'Unable to clear diagnostic data',
+            );
+          },
+        },
+      ],
+    );
+  };
 
   const SyncEmployeeList = () => {
     dispatch(
@@ -85,11 +136,13 @@ const DashboardLandcape = props => {
         : PERMISSIONS.ANDROID.CAMERA;
 
     const status = await check(permission);
+    logEvent(DiagnosticType.CAMERA_PERMISSION, { status });
 
     if (status === RESULTS.GRANTED) {
       // setShowCameraPopup(true);
     } else {
       const result = await request(permission);
+      logEvent(DiagnosticType.CAMERA_PERMISSION, { requested: result });
       if (result === RESULTS.GRANTED) {
         // setShowCameraPopup(true);
         ShowToast(
@@ -126,6 +179,7 @@ const DashboardLandcape = props => {
         : PERMISSIONS.ANDROID.CAMERA;
 
     const status = await check(permission);
+    logEvent(DiagnosticType.CAMERA_PERMISSION, { status });
 
     if (status === RESULTS.GRANTED) {
       setShowCameraPopup(true);
@@ -229,14 +283,39 @@ const DashboardLandcape = props => {
   );
 
   const capturePhoto = async () => {
-    if (isCapturingRef.current) return;
+    const employee_id = selectedEmployeeRef.current?.id;
+    if (isCapturingRef.current) {
+      logEvent(DiagnosticType.CAPTURE_IGNORED, {
+        employee_id,
+        reason: 'previous capture has not finished',
+      });
+      return;
+    }
+
+    // The __DEV__ check here also keeps the sample image out of release builds.
+    if (__DEV__ && useFakeCamera) {
+      const { FAKE_PHOTO } = require('../../Constants/FakePhoto');
+      setImageString(FAKE_PHOTO);
+      logEvent(DiagnosticType.IMAGE_GENERATED, {
+        employee_id,
+        fake: true,
+        base64_length: FAKE_PHOTO.length,
+      });
+      return;
+    }
     isCapturingRef.current = true;
 
     if (camera.current == null) {
       isCapturingRef.current = false;
+      logEvent(DiagnosticType.CAPTURE_IGNORED, {
+        employee_id,
+        reason: 'camera not ready',
+      });
       return;
     }
 
+    const captureStartedAt = Date.now();
+    logEvent(DiagnosticType.CAPTURE_STARTED, { employee_id });
     try {
       const photo = await camera.current.takePhoto({
         flash: 'off',
@@ -261,19 +340,37 @@ const DashboardLandcape = props => {
       const base64 = await RNFS.readFile(compressed.path, 'base64');
 
       setImageString(base64);
+      logEvent(DiagnosticType.IMAGE_GENERATED, {
+        employee_id,
+        file: compressed.path,
+        width: compressed.width,
+        height: compressed.height,
+        file_bytes: compressed.size,
+        base64_length: base64?.length,
+        duration_ms: Date.now() - captureStartedAt,
+      });
     } catch (error) {
       console.log('Error capturing photo:', error);
+      logEvent(DiagnosticType.CAPTURE_FAILED, { employee_id, error });
     } finally {
       isCapturingRef.current = false;
     }
   };
 
   const ProceedHandler = async () => {
-    if (isProcessingRef.current) return;
+    if (isProcessingRef.current) {
+      logEvent(DiagnosticType.PROCEED_IGNORED, {
+        reason: 'previous save has not finished',
+      });
+      return;
+    }
     isProcessingRef.current = true;
 
     const employee = selectedEmployeeRef.current;
     if (!employee?.id) {
+      logEvent(DiagnosticType.PROCEED_IGNORED, {
+        reason: 'no employee selected',
+      });
       ShowToast('error', 'Employee', 'No employee selected');
       isProcessingRef.current = false;
       return;
@@ -315,7 +412,20 @@ const DashboardLandcape = props => {
           },
         };
 
+        const attendance = {
+          employee_id: data.employee_id,
+          employee_name: data.emp_name,
+          action: data.api_call_for,
+          last_sync_seq: data.last_sync_seq,
+          base64_length: imageString?.length,
+        };
+        logEvent(DiagnosticType.PROCEED_STARTED, attendance);
+
         const insertResult = await insertAttendanceRecord(data);
+        logEvent(DiagnosticType.ATTENDANCE_SAVED, {
+          ...attendance,
+          local_id: insertResult?.insertId,
+        });
         if (insertResult) {
           toggleEmployeeCheckIn(employee.id);
           setImageString(null);
@@ -328,6 +438,10 @@ const DashboardLandcape = props => {
           );
         }
       } catch (error) {
+        logEvent(DiagnosticType.ATTENDANCE_SAVE_FAILED, {
+          employee_id: employee.id,
+          error,
+        });
         setImageString(null);
         selectedEmployeeRef.current = null;
         setShowCameraPopup(false);
@@ -549,6 +663,10 @@ const DashboardLandcape = props => {
         .then(async response => {
           const result = await response.json().catch(() => null);
           if (response.status !== 200) {
+            logEvent(DiagnosticType.SESSION_CHECK_FAILED, {
+              checked_by: 'tablet dashboard',
+              status: response.status,
+            });
             // dispatch(AuthAction.UserLogoutAction(loginSuccess?.user_id, loginSuccess?.access_token));
             props.logoutPress()
             // props.navigation.replace('LoginScreen');
@@ -599,6 +717,14 @@ const DashboardLandcape = props => {
         </View>
 
         <View style={styles.footerButtonsContainer}>
+          <Button
+            title="CLEAR DIAGNOSTIC DATA"
+            onPress={clearDiagnosticData}
+          />
+          <Button
+            title="DIAGNOSTIC DATA"
+            onPress={showDiagnosticLogs}
+          />
           <TouchableOpacity
             disabled={loading}
             onPress={async () => {
@@ -802,14 +928,21 @@ const DashboardLandcape = props => {
                 alignItems: 'center',
               }}
             >
-              <Camera
-                ref={camera}
-                style={{ width: '100%', height: '100%' }}
-                device={deviceFront}
-                isActive={showCameraPopup}
-                photo={true}
-                onUIRotationChanged={setUiRotation}
-              />
+              {useFakeCamera ? (
+                <Paragraph text="No camera (simulator)" />
+              ) : (
+                <Camera
+                  ref={camera}
+                  style={{ width: '100%', height: '100%' }}
+                  device={deviceFront}
+                  isActive={showCameraPopup}
+                  photo={true}
+                  onError={error =>
+                    logEvent(DiagnosticType.CAMERA_ERROR, { error })
+                  }
+                  onUIRotationChanged={setUiRotation}
+                />
+              )}
             </View>
           )}
         </View>

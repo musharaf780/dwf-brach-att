@@ -6,6 +6,7 @@ import { ThemeColors } from '../Constants/Color';
 import LoginScreen from '../Screens/Auth/LoginScreen';
 import DashboardScreen from '../Screens/DashboardScreen';
 import PendingShift from '../Screens/PendingShift';
+import { setDiagnosticScreen } from '../Diagnostics';
 const Stack = createStackNavigator();
 const MyTheme = {
   ...DefaultTheme,
@@ -17,7 +18,13 @@ const MyTheme = {
 
 const MainNavigator = () => {
   return (
-    <NavigationContainer theme={MyTheme}>
+    <NavigationContainer
+      theme={MyTheme}
+      onReady={() => setDiagnosticScreen('SplashScreen')}
+      onStateChange={state =>
+        setDiagnosticScreen(state?.routes?.[state.index]?.name)
+      }
+    >
       <Stack.Navigator
         detachInactiveScreens={false}
         screenOptions={{

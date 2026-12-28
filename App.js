@@ -17,6 +17,7 @@ import EmployeeDataReducer from './Store/Reducers/EmployeeDataReducer';
 import { toastConfig } from './utils/toastConfig';
 import DeviceInfo from 'react-native-device-info';
 import { SetIsTabletLanscape } from './Store/Actions/AuthAction';
+import { setDiagnosticUserProvider } from './Diagnostics';
 
 // Store created outside component so it is never recreated on re-render
 const rootReducer = combineReducers({
@@ -24,6 +25,14 @@ const rootReducer = combineReducers({
   employee: EmployeeDataReducer,
 });
 const store = createStore(rootReducer, applyMiddleware(ReduxThunk));
+
+setDiagnosticUserProvider(() => {
+  const { loginSuccess, userInformation } = store.getState().auth;
+  return {
+    id: loginSuccess?.user_id,
+    name: loginSuccess ? userInformation?.name : null,
+  };
+});
 
 const App = () => {
   useEffect(() => {
