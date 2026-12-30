@@ -5,7 +5,8 @@ import {
   EmployeeListDataActionConst,
   PendingShiftPostToServerActionConst,
 } from '../Constants/EmployeeDataConst';
-import { clearPendingAttendanceRecords } from '../../DB/EmployeePendingShift';
+import { deletePendingAttendanceRecords } from '../../DB/EmployeePendingShift';
+import { ShowToast } from '../../Components/ShowToast';
 import { insertPushedAttendanceRecord } from '../../DB/EmployeePushedShifts';
 import { DiagnosticType, logEvent } from '../../Diagnostics';
 
@@ -74,8 +75,30 @@ export const EmployeeListDataAction = token => {
   };
 };
 
-export const PendingShiftPostToServerAction = (token, data, loader) => {
+// Records being sent right now (id -> start time), so that two pushes running
+// together do not send the same attendance twice. After a minute a push counts
+// as lost and its records may be sent again.
+const sendingRecords = new Map();
+const SENDING_TIMEOUT_MS = 60 * 1000;
+
+export const PendingShiftPostToServerAction = (token, records, loader) => {
   return async dispatch => {
+    const data = records.filter(
+      record =>
+        !(Date.now() - sendingRecords.get(record.id) < SENDING_TIMEOUT_MS),
+    );
+    if (!data.length) {
+      if (loader && records.length) {
+        ShowToast(
+          'info',
+          'Pending Records',
+          'Your records are already being sent. Please wait.',
+        );
+      }
+      return;
+    }
+    const startedAt = Date.now();
+    data.forEach(record => sendingRecords.set(record.id, startedAt));
     const push = {
       started_by: loader ? 'user' : 'app',
       count: data?.length,
@@ -121,16 +144,17 @@ export const PendingShiftPostToServerAction = (token, data, loader) => {
           await insertPushedAttendanceRecord(record);
         }
 
-        await clearPendingAttendanceRecords(
-          // More deleted than sent means attendance was lost.
-          deleted =>
-            logEvent(DiagnosticType.PENDING_RECORDS_DELETED, {
-              sent: data.length,
-              deleted: deleted?.rowsAffected,
-            }),
-          error =>
-            logEvent(DiagnosticType.PENDING_RECORDS_DELETED, { error }),
+        const deleted = await deletePendingAttendanceRecords(
+          data.map(record => record.id),
         );
+        // More deleted than sent means attendance was lost.
+        logEvent(DiagnosticType.PENDING_RECORDS_DELETED, {
+          sent: data.length,
+          deleted,
+        });
+        dispatch({
+          type: PendingShiftPostToServerActionConst.PENDING_RECORDS_CHANGED,
+        });
       } else {
         logEvent(DiagnosticType.PUSH_FAILED, {
           ...push,
@@ -154,6 +178,12 @@ export const PendingShiftPostToServerAction = (token, data, loader) => {
           type: 'error',
           status: 'Something went wrong. Please try again later.',
         },
+      });
+    } finally {
+      data.forEach(record => {
+        if (sendingRecords.get(record.id) === startedAt) {
+          sendingRecords.delete(record.id);
+        }
       });
     }
   };

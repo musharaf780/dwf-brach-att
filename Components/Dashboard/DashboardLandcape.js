@@ -57,11 +57,13 @@ const DashboardLandcape = props => {
     employeeList,
     pendingLoader,
     pendingShiftPostToServerStatus,
+    pendingRecordsVersion,
   } = useSelector(state => state.employee);
   const isiOS = Platform.OS === 'ios' ? true : false;
   const [pendingCount, setPendingCounts] = useState(0);
   const [pushedCount, setPushedCounts] = useState(0);
   const isProcessingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [hasPermission, setHasPermission] = useState(false);
   const [imageString, setImageString] = useState(null);
   const appState = React.useRef(AppState.currentState);
@@ -70,8 +72,6 @@ const DashboardLandcape = props => {
   const [showCameraPopup, setShowCameraPopup] = useState(false);
   const selectedEmployeeRef = useRef(null);
   const deviceFront = useCameraDevice('front');
-  // Never true in a release build.
-  const useFakeCamera = __DEV__ && !deviceFront;
   const [search, setSearch] = useState('');
 
   const dispatch = useDispatch();
@@ -238,7 +238,7 @@ const DashboardLandcape = props => {
 
   useEffect(() => {
     GetTheListFromLocal();
-  }, [employeeList]);
+  }, []);
 
   const SearchTile = () => (
     <View
@@ -283,7 +283,8 @@ const DashboardLandcape = props => {
   );
 
   const capturePhoto = async () => {
-    const employee_id = selectedEmployeeRef.current?.id;
+    const employee = selectedEmployeeRef.current;
+    const employee_id = employee?.id;
     if (isCapturingRef.current) {
       logEvent(DiagnosticType.CAPTURE_IGNORED, {
         employee_id,
@@ -292,17 +293,6 @@ const DashboardLandcape = props => {
       return;
     }
 
-    // The __DEV__ check here also keeps the sample image out of release builds.
-    if (__DEV__ && useFakeCamera) {
-      const { FAKE_PHOTO } = require('../../Constants/FakePhoto');
-      setImageString(FAKE_PHOTO);
-      logEvent(DiagnosticType.IMAGE_GENERATED, {
-        employee_id,
-        fake: true,
-        base64_length: FAKE_PHOTO.length,
-      });
-      return;
-    }
     isCapturingRef.current = true;
 
     if (camera.current == null) {
@@ -339,6 +329,8 @@ const DashboardLandcape = props => {
       );
       const base64 = await RNFS.readFile(compressed.path, 'base64');
 
+      // The popup was closed or belongs to someone else now.
+      if (selectedEmployeeRef.current !== employee) return;
       setImageString(base64);
       logEvent(DiagnosticType.IMAGE_GENERATED, {
         employee_id,
@@ -367,6 +359,12 @@ const DashboardLandcape = props => {
     isProcessingRef.current = true;
 
     const employee = selectedEmployeeRef.current;
+    const closeOwnPopup = () => {
+      if (selectedEmployeeRef.current !== employee) return;
+      setImageString(null);
+      selectedEmployeeRef.current = null;
+      setShowCameraPopup(false);
+    };
     if (!employee?.id) {
       logEvent(DiagnosticType.PROCEED_IGNORED, {
         reason: 'no employee selected',
@@ -376,6 +374,7 @@ const DashboardLandcape = props => {
       return;
     }
 
+    setIsSaving(true);
     InteractionManager.runAfterInteractions(async () => {
       try {
         const currentDate = new Date();
@@ -427,10 +426,9 @@ const DashboardLandcape = props => {
           local_id: insertResult?.insertId,
         });
         if (insertResult) {
-          toggleEmployeeCheckIn(employee.id);
-          setImageString(null);
-          selectedEmployeeRef.current = null;
-          setShowCameraPopup(false);
+          // Refreshes the Check In/Out button and the pending count.
+          toggleEmployeeCheckIn(employee.id).then(GetTheListFromLocal);
+          closeOwnPopup();
           ShowToast(
             'success',
             'Attendance session',
@@ -442,17 +440,16 @@ const DashboardLandcape = props => {
           employee_id: employee.id,
           error,
         });
-        setImageString(null);
-        selectedEmployeeRef.current = null;
-        setShowCameraPopup(false);
+        closeOwnPopup();
         ShowToast('error', 'Attendance session', 'Something went wrong');
       } finally {
         isProcessingRef.current = false;
+        setIsSaving(false);
       }
     });
   };
 
-  useEffect(() => {
+  const refreshCounts = () => {
     getUnpushedRecordsCount(
       count => setPendingCounts(count),
       err => setPendingCounts(0),
@@ -462,7 +459,11 @@ const DashboardLandcape = props => {
       count => setPushedCounts(count),
       err => setPushedCounts(0),
     );
-  }, [employeeList]);
+  };
+
+  useEffect(() => {
+    refreshCounts();
+  }, [employeeList, pendingRecordsVersion]);
 
   const [uiRotation, setUiRotation] = useState(90);
 
@@ -542,6 +543,7 @@ const DashboardLandcape = props => {
   };
   useFocusEffect(
     useCallback(() => {
+      refreshCounts();
       PushRecordToServer(false);
       ExecuteSyncRecord();
 
@@ -550,6 +552,7 @@ const DashboardLandcape = props => {
           appState.current.match(/inactive|background/) &&
           nextAppState === 'active'
         ) {
+          refreshCounts();
           PushRecordToServer(false);
         }
         appState.current = nextAppState;
@@ -844,7 +847,10 @@ const DashboardLandcape = props => {
                         <EmployyeTileLandscape
                           allowAtt={allowAtt}
                           onItemClick={() => {
-                            selectedEmployeeRef.current = item;
+                            // A new object for every popup, so a late save or photo can tell
+                            // that its own popup is gone.
+                            selectedEmployeeRef.current = { ...item };
+                            setImageString(null);
                             handleItemClick(item);
                           }}
                           items={item}
@@ -888,13 +894,14 @@ const DashboardLandcape = props => {
       </View>
 
       <CameraPopupLandscape
-        loading={isProcessingRef.current}
+        loading={isSaving}
         onProceed={ProceedHandler}
         visible={showCameraPopup}
         imageHave={imageString}
         onCapture={capturePhoto}
         onRetake={() => setImageString(null)}
         onClose={() => {
+          selectedEmployeeRef.current = null;
           setImageString(null);
           setShowCameraPopup(false);
         }}
@@ -928,21 +935,17 @@ const DashboardLandcape = props => {
                 alignItems: 'center',
               }}
             >
-              {useFakeCamera ? (
-                <Paragraph text="No camera (simulator)" />
-              ) : (
-                <Camera
-                  ref={camera}
-                  style={{ width: '100%', height: '100%' }}
-                  device={deviceFront}
-                  isActive={showCameraPopup}
-                  photo={true}
-                  onError={error =>
-                    logEvent(DiagnosticType.CAMERA_ERROR, { error })
-                  }
-                  onUIRotationChanged={setUiRotation}
-                />
-              )}
+              <Camera
+                ref={camera}
+                style={{ width: '100%', height: '100%' }}
+                device={deviceFront}
+                isActive={showCameraPopup}
+                photo={true}
+                onError={error =>
+                  logEvent(DiagnosticType.CAMERA_ERROR, { error })
+                }
+                onUIRotationChanged={setUiRotation}
+              />
             </View>
           )}
         </View>

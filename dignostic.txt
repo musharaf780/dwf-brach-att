@@ -1,0 +1,1072 @@
+==============================================================================
+DIAGNOSTIC LOGS API - SAMPLE DATA FOR BACKEND
+==============================================================================
+
+The branch attendance app stores diagnostic logs on the device. This API should
+receive those logs in batches. All names and values below are sample data.
+
+The URL and the response format are a PROPOSAL. Please confirm or change them.
+The log fields and types are what the app records today.
+
+
+==============================================================================
+1. REQUEST
+==============================================================================
+
+POST https://<server>/api/v1/diagnostic/push_logs
+Authorization: Bearer <access_token>
+Content-Type: application/json
+
+Body: "logs" is a list, up to 100 logs per request, oldest first.
+
+{
+  "logs": [
+    {
+      "id": 1,
+      "event_id": "my7b0001-k3x9q2w001",
+      "session_id": "my7aa5s9-f6177fa2hi",
+      "type": "APP_START",
+      "timestamp": "2026-12-28T05:30:00.123Z",
+      "user_id": 21,
+      "user_name": "Test Branch",
+      "build_number": "32",
+      "free_storage_bytes": 5368709120,
+      "total_storage_bytes": 64000000000,
+      "app_state": "active",
+      "screen": "SplashScreen",
+      "data": {
+        "utc_offset_minutes": 180
+      },
+      "sync_to_server": false
+    },
+    {
+      "id": 2,
+      "event_id": "my7b0002-k3x9q2w002",
+      "session_id": "my7aa5s9-f6177fa2hi",
+      "type": "APP_ACTIVE",
+      "timestamp": "2026-12-28T05:30:07.123Z",
+      "user_id": 21,
+      "user_name": "Test Branch",
+      "build_number": "32",
+      "free_storage_bytes": 5368709120,
+      "total_storage_bytes": 64000000000,
+      "app_state": "active",
+      "screen": "DashboardScreen",
+      "data": {
+        "from": "background",
+        "away_ms": 25200000
+      },
+      "sync_to_server": false
+    }
+  ]
+}
+
+
+==============================================================================
+2. EXPECTED RESPONSE
+==============================================================================
+
+SUCCESS - HTTP 200
+List the event_id of every log that is now stored. The app sets sync_to_server
+to true only for these. Any log not listed is sent again later.
+
+{
+  "success": true,
+  "status": 200,
+  "error": "",
+  "error_description": "",
+  "synced_event_ids": [
+    "my7b0001-k3x9q2w001",
+    "my7b0002-k3x9q2w002"
+  ]
+}
+
+FAILURE - HTTP 400 / 500
+Nothing is marked as synced. The app sends the same logs again later.
+
+{
+  "success": false,
+  "status": 400,
+  "error": "invalid_request",
+  "error_description": "logs is required",
+  "synced_event_ids": []
+}
+
+TOKEN EXPIRED - HTTP 401
+
+{
+  "success": false,
+  "status": 401,
+  "error": "invalid_token",
+  "error_description": "Token has expired",
+  "synced_event_ids": []
+}
+
+
+==============================================================================
+3. RULES FOR THE BACKEND
+==============================================================================
+
+1. event_id is the unique key. The same log can arrive twice, for example when
+   the internet drops before the response. Do not store it again, but still
+   return its event_id in synced_event_ids.
+2. "id" is only the row number on one device. It repeats on other devices, so
+   do not use it as a unique key.
+3. Store "data" as JSON. Its fields depend on "type" (see section 5).
+4. Accept unknown types and extra fields in "data". New ones may be added.
+5. If one log is invalid, store the others and leave the bad one out of
+   synced_event_ids.
+6. Passwords, tokens and photos are never sent. Their values show "[hidden]".
+7. If "data" is very large it is sent as:
+   { "truncated": true, "preview": "first 6000 characters..." }
+
+
+==============================================================================
+4. FIELDS IN EVERY LOG
+==============================================================================
+
+FIELD                 TYPE             MEANING
+id                    integer          Row number on that device
+event_id              string           Unique ID of this log
+session_id            string           Same for all logs of one app launch
+type                  string           One of the 30 types in section 5
+timestamp             string           ISO 8601, always UTC
+user_id               integer or null  Logged in user, null before login
+user_name             string or null   Logged in user or branch name
+build_number          string           App build
+free_storage_bytes    integer or null  Free storage on the device
+total_storage_bytes   integer or null  Total storage on the device
+app_state             string           active, inactive or background
+screen                string or null   SplashScreen, LoginScreen,
+                                       DashboardScreen or PendingShift
+data                  object           Details, different for each type
+sync_to_server        boolean          Always false when sent
+
+
+==============================================================================
+5. SAMPLE LOG FOR EVERY TYPE (30 types)
+==============================================================================
+
+Some types appear more than once because their "data" can look different.
+
+------------------------------------------------------------------------------
+5.1 APP_START
+App was opened. utc_offset_minutes is the device time zone.
+------------------------------------------------------------------------------
+{
+  "id": 1,
+  "event_id": "my7b0001-k3x9q2w001",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "APP_START",
+  "timestamp": "2026-12-28T05:30:00.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "SplashScreen",
+  "data": {
+    "utc_offset_minutes": 180
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.2 APP_ACTIVE
+App came back to the front. away_ms = how long it was away.
+------------------------------------------------------------------------------
+{
+  "id": 2,
+  "event_id": "my7b0002-k3x9q2w002",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "APP_ACTIVE",
+  "timestamp": "2026-12-28T05:30:07.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "from": "background",
+    "away_ms": 25200000
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.3 APP_INACTIVE
+App is being left (iOS only).
+------------------------------------------------------------------------------
+{
+  "id": 3,
+  "event_id": "my7b0003-k3x9q2w003",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "APP_INACTIVE",
+  "timestamp": "2026-12-28T05:30:14.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "inactive",
+  "screen": "DashboardScreen",
+  "data": {
+    "from": "active"
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.4 APP_BACKGROUND
+App went to the background or the screen was locked.
+------------------------------------------------------------------------------
+{
+  "id": 4,
+  "event_id": "my7b0004-k3x9q2w004",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "APP_BACKGROUND",
+  "timestamp": "2026-12-28T05:30:21.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "background",
+  "screen": "DashboardScreen",
+  "data": {
+    "from": "active"
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.5 MEMORY_WARNING
+Device is low on memory.
+------------------------------------------------------------------------------
+{
+  "id": 5,
+  "event_id": "my7b0005-k3x9q2w005",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "MEMORY_WARNING",
+  "timestamp": "2026-12-28T05:30:28.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {},
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.6 NETWORK_CHANGE
+Internet connected, dropped or changed. to = wifi, cellular, offline, ...
+------------------------------------------------------------------------------
+{
+  "id": 6,
+  "event_id": "my7b0006-k3x9q2w006",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "NETWORK_CHANGE",
+  "timestamp": "2026-12-28T05:30:35.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "from": "wifi",
+    "to": "offline",
+    "internet_reachable": false
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.7 APP_CRASH
+JavaScript crash that closed the app.
+------------------------------------------------------------------------------
+{
+  "id": 7,
+  "event_id": "my7b0007-k3x9q2w007",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "APP_CRASH",
+  "timestamp": "2026-12-28T05:30:42.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "error": {
+      "name": "TypeError",
+      "message": "undefined is not a function",
+      "stack": "TypeError: undefined is not a function\n    at ProceedHandler (index.android.bundle:1:234567)"
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.8 JS_ERROR
+JavaScript error that did not close the app.
+------------------------------------------------------------------------------
+{
+  "id": 8,
+  "event_id": "my7b0008-k3x9q2w008",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "JS_ERROR",
+  "timestamp": "2026-12-28T05:30:49.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "error": {
+      "name": "Error",
+      "message": "Something failed",
+      "stack": "Error: Something failed\n    at ProceedHandler (index.android.bundle:1:234567)"
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.9 UNHANDLED_REJECTION
+A background task failed and nothing handled it.
+------------------------------------------------------------------------------
+{
+  "id": 9,
+  "event_id": "my7b0009-k3x9q2w009",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "UNHANDLED_REJECTION",
+  "timestamp": "2026-12-28T05:30:56.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "error": {
+      "name": "ReferenceError",
+      "message": "Property 'openAppSettings' doesn't exist",
+      "stack": "ReferenceError: Property 'openAppSettings' doesn't exist\n    at ProceedHandler (index.android.bundle:1:234567)"
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.10 APP_FREEZE
+App did not respond for more than about 5 seconds.
+------------------------------------------------------------------------------
+{
+  "id": 10,
+  "event_id": "my7b0010-k3x9q2w010",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "APP_FREEZE",
+  "timestamp": "2026-12-28T05:31:03.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "frozen_ms": 9396
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.11 UNEXPECTED_EXIT
+Logged on the next launch: the last session ended while the app was in use.
+------------------------------------------------------------------------------
+{
+  "id": 11,
+  "event_id": "my7b0011-k3x9q2w011",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "UNEXPECTED_EXIT",
+  "timestamp": "2026-12-28T05:31:10.123Z",
+  "user_id": null,
+  "user_name": null,
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "SplashScreen",
+  "data": {
+    "previous_session": "my7a4gbr-6xlhsvdo9p",
+    "last_event": "CAPTURE_STARTED",
+    "last_event_at": "2026-12-28T05:29:00.000Z",
+    "last_screen": "DashboardScreen",
+    "last_user_id": 21,
+    "after_js_crash": false
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.12 LOGOUT
+User was logged out, by the button or by the app.
+------------------------------------------------------------------------------
+{
+  "id": 12,
+  "event_id": "my7b0012-k3x9q2w012",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "LOGOUT",
+  "timestamp": "2026-12-28T05:31:17.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "user_id": 21
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.13 SESSION_CHECK_FAILED
+Token check did not return 200. The app then logs the user out.
+------------------------------------------------------------------------------
+{
+  "id": 13,
+  "event_id": "my7b0013-k3x9q2w013",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "SESSION_CHECK_FAILED",
+  "timestamp": "2026-12-28T05:31:24.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "checked_by": "tablet dashboard",
+    "status": 401
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.14 POPUP_OPENED
+Camera popup opened.
+------------------------------------------------------------------------------
+{
+  "id": 14,
+  "event_id": "my7b0014-k3x9q2w014",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "POPUP_OPENED",
+  "timestamp": "2026-12-28T05:31:31.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.15 POPUP_CLOSED
+Camera popup closed, for any reason.
+------------------------------------------------------------------------------
+{
+  "id": 15,
+  "event_id": "my7b0015-k3x9q2w015",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "POPUP_CLOSED",
+  "timestamp": "2026-12-28T05:31:38.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677,
+    "open_ms": 8450
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.16 CAMERA_PERMISSION (example 1 of 2)
+Permission was checked.
+------------------------------------------------------------------------------
+{
+  "id": 16,
+  "event_id": "my7b0016-k3x9q2w016",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "CAMERA_PERMISSION",
+  "timestamp": "2026-12-28T05:31:45.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "status": "granted"
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.16 CAMERA_PERMISSION (example 2 of 2)
+User was asked for permission: key is "requested" instead of "status".
+------------------------------------------------------------------------------
+{
+  "id": 17,
+  "event_id": "my7b0017-k3x9q2w017",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "CAMERA_PERMISSION",
+  "timestamp": "2026-12-28T05:31:52.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "requested": "blocked"
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.17 CAMERA_ERROR
+Camera reported an error.
+------------------------------------------------------------------------------
+{
+  "id": 18,
+  "event_id": "my7b0018-k3x9q2w018",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "CAMERA_ERROR",
+  "timestamp": "2026-12-28T05:31:59.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "error": {
+      "name": "system/camera-is-restricted",
+      "message": "Camera is restricted",
+      "stack": "system/camera-is-restricted: Camera is restricted\n    at ProceedHandler (index.android.bundle:1:234567)",
+      "code": "system/camera-is-restricted"
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.18 CAPTURE_STARTED
+User tapped Capture and the photo is being taken.
+------------------------------------------------------------------------------
+{
+  "id": 19,
+  "event_id": "my7b0019-k3x9q2w019",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "CAPTURE_STARTED",
+  "timestamp": "2026-12-28T05:32:06.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.19 CAPTURE_IGNORED
+Capture did nothing. reason: "previous capture has not finished" or "camera not ready".
+------------------------------------------------------------------------------
+{
+  "id": 20,
+  "event_id": "my7b0020-k3x9q2w020",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "CAPTURE_IGNORED",
+  "timestamp": "2026-12-28T05:32:13.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677,
+    "reason": "camera not ready"
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.20 CAPTURE_FAILED
+Taking the photo failed.
+------------------------------------------------------------------------------
+{
+  "id": 21,
+  "event_id": "my7b0021-k3x9q2w021",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "CAPTURE_FAILED",
+  "timestamp": "2026-12-28T05:32:20.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677,
+    "error": {
+      "name": "Error",
+      "message": "Failed to capture photo",
+      "stack": "Error: Failed to capture photo\n    at ProceedHandler (index.android.bundle:1:234567)"
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.21 IMAGE_GENERATED
+Photo is ready. The photo itself is never sent.
+------------------------------------------------------------------------------
+{
+  "id": 22,
+  "event_id": "my7b0022-k3x9q2w022",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "IMAGE_GENERATED",
+  "timestamp": "2026-12-28T05:32:27.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677,
+    "file": "/data/user/0/com.dwfbranchatt/cache/photo.JPEG",
+    "width": 400,
+    "height": 300,
+    "file_bytes": 6903,
+    "base64_length": 9204,
+    "duration_ms": 820
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.22 PROCEED_STARTED
+User tapped Proceed and saving started. action: checkin or checkout.
+------------------------------------------------------------------------------
+{
+  "id": 23,
+  "event_id": "my7b0023-k3x9q2w023",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "PROCEED_STARTED",
+  "timestamp": "2026-12-28T05:32:34.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677,
+    "employee_name": "Test Employee",
+    "action": "checkin",
+    "last_sync_seq": "202612280530151230006771",
+    "base64_length": 9204
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.23 PROCEED_IGNORED
+Proceed did nothing. reason: "previous save has not finished" or "no employee selected".
+------------------------------------------------------------------------------
+{
+  "id": 24,
+  "event_id": "my7b0024-k3x9q2w024",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "PROCEED_IGNORED",
+  "timestamp": "2026-12-28T05:32:41.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "reason": "no employee selected"
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.24 ATTENDANCE_SAVED
+Attendance was saved on the device. local_id = row on the device.
+------------------------------------------------------------------------------
+{
+  "id": 25,
+  "event_id": "my7b0025-k3x9q2w025",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "ATTENDANCE_SAVED",
+  "timestamp": "2026-12-28T05:32:48.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677,
+    "employee_name": "Test Employee",
+    "action": "checkin",
+    "last_sync_seq": "202612280530151230006771",
+    "base64_length": 9204,
+    "local_id": 12
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.25 ATTENDANCE_SAVE_FAILED
+Attendance could not be saved on the device.
+------------------------------------------------------------------------------
+{
+  "id": 26,
+  "event_id": "my7b0026-k3x9q2w026",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "ATTENDANCE_SAVE_FAILED",
+  "timestamp": "2026-12-28T05:32:55.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "employee_id": 677,
+    "error": {
+      "code": 0,
+      "message": "database or disk is full"
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.26 PUSH_STARTED
+Sending attendance started. started_by: app or user. sequences = last_sync_seq of each record.
+------------------------------------------------------------------------------
+{
+  "id": 27,
+  "event_id": "my7b0027-k3x9q2w027",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "PUSH_STARTED",
+  "timestamp": "2026-12-28T05:33:02.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "started_by": "app",
+    "count": 2,
+    "sequences": [
+      "202612280530151230006771",
+      "202612280531401450006782"
+    ]
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.27 PUSH_SUCCESS
+Server accepted the attendance.
+------------------------------------------------------------------------------
+{
+  "id": 28,
+  "event_id": "my7b0028-k3x9q2w028",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "PUSH_SUCCESS",
+  "timestamp": "2026-12-28T05:33:09.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "started_by": "app",
+    "count": 2,
+    "sequences": [
+      "202612280530151230006771",
+      "202612280531401450006782"
+    ],
+    "record_id": 135415
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.28 PUSH_FAILED (example 1 of 2)
+Server refused the attendance.
+------------------------------------------------------------------------------
+{
+  "id": 29,
+  "event_id": "my7b0029-k3x9q2w029",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "PUSH_FAILED",
+  "timestamp": "2026-12-28T05:33:16.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "started_by": "app",
+    "count": 2,
+    "sequences": [
+      "202612280530151230006771",
+      "202612280531401450006782"
+    ],
+    "status": 200,
+    "response": {
+      "error": "No Values",
+      "error_description": "No values to push!",
+      "status": 200,
+      "success": false
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.28 PUSH_FAILED (example 2 of 2)
+Attendance could not be sent: "error" instead of "status" and "response".
+------------------------------------------------------------------------------
+{
+  "id": 30,
+  "event_id": "my7b0030-k3x9q2w030",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "PUSH_FAILED",
+  "timestamp": "2026-12-28T05:33:23.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "started_by": "app",
+    "count": 2,
+    "sequences": [
+      "202612280530151230006771",
+      "202612280531401450006782"
+    ],
+    "error": {
+      "name": "TypeError",
+      "message": "Network request failed",
+      "stack": "TypeError: Network request failed\n    at ProceedHandler (index.android.bundle:1:234567)"
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.29 PENDING_RECORDS_DELETED
+Device records deleted after a push. deleted > sent means attendance was LOST.
+------------------------------------------------------------------------------
+{
+  "id": 31,
+  "event_id": "my7b0031-k3x9q2w031",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "PENDING_RECORDS_DELETED",
+  "timestamp": "2026-12-28T05:33:30.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "sent": 2,
+    "deleted": 3
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.30 API_ERROR (example 1 of 4)
+No answer from the server. stage = "network".
+------------------------------------------------------------------------------
+{
+  "id": 32,
+  "event_id": "my7b0032-k3x9q2w032",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "API_ERROR",
+  "timestamp": "2026-12-28T05:33:37.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "request_id": "my7aj80f-knxuyqbpg9",
+    "method": "POST",
+    "url": "https://<server>/api/v1/geoloc_att/push_offline_attendance_new",
+    "stage": "network",
+    "duration_ms": 10250,
+    "error": {
+      "name": "TypeError",
+      "message": "Network request failed",
+      "stack": "TypeError: Network request failed\n    at ProceedHandler (index.android.bundle:1:234567)"
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.30 API_ERROR (example 2 of 4)
+HTTP error. stage = "http status".
+------------------------------------------------------------------------------
+{
+  "id": 33,
+  "event_id": "my7b0033-k3x9q2w033",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "API_ERROR",
+  "timestamp": "2026-12-28T05:33:44.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "request_id": "my7aj80f-knxuyqbpg9",
+    "method": "POST",
+    "url": "https://<server>/api/v1/geoloc_att/push_offline_attendance_new",
+    "status": 500,
+    "stage": "http status",
+    "duration_ms": 940
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.30 API_ERROR (example 3 of 4)
+Answer reports a failure. stage = "response body".
+------------------------------------------------------------------------------
+{
+  "id": 34,
+  "event_id": "my7b0034-k3x9q2w034",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "API_ERROR",
+  "timestamp": "2026-12-28T05:33:51.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "request_id": "my7aj80f-knxuyqbpg9",
+    "method": "POST",
+    "url": "https://<server>/api/v1/geoloc_att/push_offline_attendance_new",
+    "status": 200,
+    "stage": "response body",
+    "body": {
+      "error": "invalid",
+      "error_description": "Record not valid",
+      "status": 200,
+      "success": false
+    }
+  },
+  "sync_to_server": false
+}
+
+------------------------------------------------------------------------------
+5.30 API_ERROR (example 4 of 4)
+Answer is not valid JSON. stage = "reading response".
+------------------------------------------------------------------------------
+{
+  "id": 35,
+  "event_id": "my7b0035-k3x9q2w035",
+  "session_id": "my7aa5s9-f6177fa2hi",
+  "type": "API_ERROR",
+  "timestamp": "2026-12-28T05:33:58.123Z",
+  "user_id": 21,
+  "user_name": "Test Branch",
+  "build_number": "32",
+  "free_storage_bytes": 5368709120,
+  "total_storage_bytes": 64000000000,
+  "app_state": "active",
+  "screen": "DashboardScreen",
+  "data": {
+    "request_id": "my7aj80f-knxuyqbpg9",
+    "method": "POST",
+    "url": "https://<server>/api/v1/geoloc_att/push_offline_attendance_new",
+    "status": 502,
+    "stage": "reading response",
+    "error": {
+      "name": "SyntaxError",
+      "message": "JSON Parse error: Unexpected character: <",
+      "stack": "SyntaxError: JSON Parse error: Unexpected character: <\n    at ProceedHandler (index.android.bundle:1:234567)"
+    }
+  },
+  "sync_to_server": false
+}

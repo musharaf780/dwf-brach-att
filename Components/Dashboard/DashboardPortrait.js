@@ -64,10 +64,12 @@ const DashboardPortrait = props => {
     employeeList,
     pendingLoader,
     pendingShiftPostToServerStatus,
+    pendingRecordsVersion,
   } = useSelector(state => state.employee);
   const [pendingCount, setPendingCounts] = useState(0);
   const [pushedCount, setPushedCounts] = useState(0);
   const isProcessingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [allowAtt, setAllowAtt] = useState(false)
 
   const [imageString, setImageString] = useState(null);
@@ -107,13 +109,14 @@ const DashboardPortrait = props => {
 
   useEffect(() => {
     GetTheListFromLocal();
-  }, [employeeList]);
+  }, []);
 
 
 
 
   const capturePhoto = async () => {
-    const employee_id = selectedEmployeeRef.current?.id;
+    const employee = selectedEmployeeRef.current;
+    const employee_id = employee?.id;
     if (isCapturingRef.current) {
       logEvent(DiagnosticType.CAPTURE_IGNORED, {
         employee_id,
@@ -157,6 +160,8 @@ const DashboardPortrait = props => {
       );
       const base64 = await RNFS.readFile(compressed.path, 'base64');
 
+      // The popup was closed or belongs to someone else now.
+      if (selectedEmployeeRef.current !== employee) return;
       setImageString(base64);
       logEvent(DiagnosticType.IMAGE_GENERATED, {
         employee_id,
@@ -195,6 +200,12 @@ const DashboardPortrait = props => {
     isProcessingRef.current = true;
 
     const employee = selectedEmployeeRef.current;
+    const closeOwnPopup = () => {
+      if (selectedEmployeeRef.current !== employee) return;
+      setImageString(null);
+      selectedEmployeeRef.current = null;
+      setShowCameraPopup(false);
+    };
     if (!employee?.id) {
       logEvent(DiagnosticType.PROCEED_IGNORED, {
         reason: 'no employee selected',
@@ -204,6 +215,7 @@ const DashboardPortrait = props => {
       return;
     }
 
+    setIsSaving(true);
     InteractionManager.runAfterInteractions(async () => {
       try {
         const currentDate = new Date();
@@ -256,10 +268,9 @@ const DashboardPortrait = props => {
         });
 
         if (insertResult) {
-          toggleEmployeeCheckIn(employee.id);
-          setImageString(null);
-          selectedEmployeeRef.current = null;
-          setShowCameraPopup(false);
+          // Refreshes the Check In/Out button and the pending count.
+          toggleEmployeeCheckIn(employee.id).then(GetTheListFromLocal);
+          closeOwnPopup();
           ShowToast(
             'success',
             'Attendance session',
@@ -271,17 +282,16 @@ const DashboardPortrait = props => {
           employee_id: employee.id,
           error,
         });
-        setImageString(null);
-        selectedEmployeeRef.current = null;
-        setShowCameraPopup(false);
+        closeOwnPopup();
         ShowToast('error', 'Attendance session', 'Something went wrong');
       } finally {
         isProcessingRef.current = false;
+        setIsSaving(false);
       }
     });
   };
 
-  useEffect(() => {
+  const refreshCounts = () => {
     getUnpushedRecordsCount(
       count => setPendingCounts(count),
       err => setPendingCounts(0),
@@ -291,7 +301,11 @@ const DashboardPortrait = props => {
       count => setPushedCounts(count),
       err => setPushedCounts(0),
     );
-  }, [employeeList]);
+  };
+
+  useEffect(() => {
+    refreshCounts();
+  }, [employeeList, pendingRecordsVersion]);
 
   const askCameraPermission = async item => {
     let permission =
@@ -483,6 +497,7 @@ const DashboardPortrait = props => {
 
   useFocusEffect(
     useCallback(() => {
+      refreshCounts();
       PushRecordToServer(false);
       ExecuteSyncRecord();
 
@@ -491,6 +506,7 @@ const DashboardPortrait = props => {
           appState.current.match(/inactive|background/) &&
           nextAppState === 'active'
         ) {
+          refreshCounts();
           PushRecordToServer(false);
         }
         appState.current = nextAppState;
@@ -800,7 +816,10 @@ const DashboardPortrait = props => {
                         allowAtt={allowAtt}
                         onItemClick={async () => {
 
-                          selectedEmployeeRef.current = item;
+                          // A new object for every popup, so a late save or photo can tell
+                          // that its own popup is gone.
+                          selectedEmployeeRef.current = { ...item };
+                          setImageString(null);
                           handleItemClick(item);
                         }}
                         key={index.toString()}
@@ -841,13 +860,14 @@ const DashboardPortrait = props => {
         </View>
       </View>
       <CameraPopupPortrail
-        loading={isProcessingRef.current}
+        loading={isSaving}
         onProceed={ProceedHandler}
         visible={showCameraPopup}
         imageHave={imageString}
         onCapture={capturePhoto}
         onRetake={() => setImageString(null)}
         onClose={() => {
+          selectedEmployeeRef.current = null;
           setImageString(null);
           setTimeout(() => setShowCameraPopup(false), 300);
         }}

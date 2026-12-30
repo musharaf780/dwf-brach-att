@@ -12,6 +12,8 @@ const initialState = {
 
   pendingLoader: false,
   pendingShiftPostToServerStatus: null,
+  // Goes up when pending records are deleted, so the counts are read again.
+  pendingRecordsVersion: 0,
 };
 
 export default (state = initialState, action) => {
@@ -71,6 +73,12 @@ export default (state = initialState, action) => {
         ...state,
         pendingLoader: false,
         pendingShiftPostToServerStatus: action.status,
+      };
+
+    case PendingShiftPostToServerActionConst.PENDING_RECORDS_CHANGED:
+      return {
+        ...state,
+        pendingRecordsVersion: (state.pendingRecordsVersion || 0) + 1,
       };
 
     default:

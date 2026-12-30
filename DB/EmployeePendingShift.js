@@ -173,19 +173,31 @@ export const markAsPushed = (id, success, error) => {
   });
 };
 
-export const clearPendingAttendanceRecords = (success, error) => {
-  db.transaction(tx => {
-    tx.executeSql(
-      `DELETE FROM attendance_records;`,
-      [],
-      (_, result) => {
-        console.log('🧹 All attendance records deleted successfully');
-        success && success(result);
+// Deletes only the given records, so attendance saved while a push was running
+// stays on the device. Resolves with the number deleted, or null if it failed.
+export const deletePendingAttendanceRecords = ids =>
+  new Promise(resolve => {
+    if (!ids.length) {
+      resolve(0);
+      return;
+    }
+    let deleted = 0;
+    db.transaction(
+      tx => {
+        tx.executeSql(
+          `DELETE FROM attendance_records WHERE id IN (${ids
+            .map(Number)
+            .join(',')});`,
+          [],
+          (_, result) => {
+            deleted = result.rowsAffected;
+          },
+        );
       },
-      (_, err) => {
-        console.log('❌ Failed to delete records: ' + err.message);
-        error && error(err);
+      error => {
+        console.log('❌ Failed to delete records: ' + error.message);
+        resolve(null);
       },
+      () => resolve(deleted),
     );
   });
-};
