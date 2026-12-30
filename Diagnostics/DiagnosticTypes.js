@@ -42,3 +42,15 @@ export const DiagnosticType = Object.freeze({
   // API calls that failed
   API_ERROR: 'API_ERROR',
 });
+
+// These types keep only id, event_id, session_id, type, timestamp and
+// sync_to_server. Anything else passed to logEvent for them is dropped.
+export const BASIC_TYPES = new Set([
+  DiagnosticType.CAMERA_PERMISSION,
+  DiagnosticType.POPUP_OPENED,
+  DiagnosticType.POPUP_CLOSED,
+  DiagnosticType.PENDING_RECORDS_DELETED,
+  DiagnosticType.APP_INACTIVE,
+  DiagnosticType.APP_ACTIVE,
+  DiagnosticType.APP_BACKGROUND,
+]);

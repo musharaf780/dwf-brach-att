@@ -31,6 +31,7 @@ jest.mock('react-native-device-info', () => ({ getVersion: () => '1' }));
 jest.mock('@react-native-community/netinfo', () => ({
   fetch: async () => ({ isConnected: true }),
 }));
+jest.mock('../Diagnostics/upload', () => ({ uploadDiagnosticLogs: jest.fn() }));
 jest.mock('react-native-fast-tflite', () => ({}));
 jest.mock('react-native-orientation-locker', () => ({}));
 jest.mock('react-native-toast-message', () => ({ show: jest.fn() }));
@@ -352,6 +353,24 @@ describe.each([
     mockTakePhoto = takePhoto;
     await capture();
     expect(popup().imageHave).toBeTruthy();
+  });
+
+  test.each([
+    ['never answers', () => new Promise(() => {})],
+    ['fails', async () => Promise.reject(new Error('offline'))],
+  ])('logs are uploaded with execute_sync even if it %s', async (_, server) => {
+    const { uploadDiagnosticLogs } = require('../Diagnostics/upload');
+    uploadDiagnosticLogs.mockClear();
+    const urls = [];
+    global.fetch = url => {
+      urls.push(url);
+      return server();
+    };
+    await tap(0);
+    await advance(50);
+    expect(urls.filter(u => u.endsWith('/execute_sync'))).toHaveLength(1);
+    expect(uploadDiagnosticLogs.mock.calls).toEqual([[1, 't']]);
+    expect(popup().visible).toBe(true);
   });
 
   test('a late photo never appears in another employee popup', async () => {

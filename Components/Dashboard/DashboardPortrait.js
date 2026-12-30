@@ -45,6 +45,7 @@ import {
 } from '../../DB/EmployeePushedShifts';
 import { ShowToast } from '../ShowToast';
 import { DiagnosticType, logEvent } from '../../Diagnostics';
+import { uploadDiagnosticLogs } from '../../Diagnostics/upload';
 import ApiConstants from '../../Constants/ApiConstants';
 import PushRecordsToServerModal from '../PushRecordsToServerModal';
 import NetInfo from '@react-native-community/netinfo';
@@ -135,7 +136,6 @@ const DashboardPortrait = props => {
       return;
     }
 
-    const captureStartedAt = Date.now();
     logEvent(DiagnosticType.CAPTURE_STARTED, { employee_id });
     try {
       const photo = await camera.current.takePhoto({
@@ -166,11 +166,6 @@ const DashboardPortrait = props => {
       logEvent(DiagnosticType.IMAGE_GENERATED, {
         employee_id,
         file: compressed.path,
-        width: compressed.width,
-        height: compressed.height,
-        file_bytes: compressed.size,
-        base64_length: base64?.length,
-        duration_ms: Date.now() - captureStartedAt,
       });
     } catch (error) {
       console.log('Error capturing photo:', error);
@@ -468,6 +463,8 @@ const DashboardPortrait = props => {
   }, [pendingCount]);
 
   const ExecuteSyncRecord = () => {
+    // Runs on its own: neither call waits for the other or can fail it.
+    uploadDiagnosticLogs(loginSuccess?.user_id, loginSuccess?.access_token);
 
     const myHeaders = new Headers();
     myHeaders.append('Authorization', `Bearer ${loginSuccess.access_token}`);

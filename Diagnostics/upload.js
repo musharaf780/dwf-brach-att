@@ -7,7 +7,7 @@ import {
 } from '../DB/DiagnosticLogs';
 import { fetchWithoutLogging } from './index';
 
-const BATCH_SIZE = 100; // The most the API accepts in one request.
+const BATCH_SIZE = 40; // Logs sent in one request. The API accepts up to 100.
 const REQUEST_TIMEOUT_MS = 30 * 1000;
 // The only rejection the server asks us to send again.
 const RETRY_ERROR = 'could not be stored';
@@ -75,7 +75,9 @@ export const uploadDiagnosticLogs = async (userId, token) => {
       const result = await postLogs(
         userId,
         token,
-        rows.map(row => ({ ...row, data: parseData(row.data) })),
+        rows.map(row =>
+          'data' in row ? { ...row, data: parseData(row.data) } : row,
+        ),
       );
       if (!result) return;
 

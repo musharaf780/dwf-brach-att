@@ -107,10 +107,11 @@ test('stores type, time, user, version, storage and sync_to_server = 0', async (
   await wait(50);
   expect(rows('CAPTURE_STARTED')[0]).toMatchObject({
     user_id: 9,
-    user_name: 'Dammam',
-    build_number: '32',
+    user_name: null,
+    screen: null,
+    build_number: null,
     free_storage_bytes: 5e9,
-    app_state: 'active',
+    app_state: null,
     sync_to_server: 0,
     data: { employee_id: 7 },
   });
@@ -152,7 +153,7 @@ test('background, return and freeze', async () => {
   jest.setSystemTime(Date.now() + 20e3);
   await wait(3000);
   expect(rows('APP_BACKGROUND')).toHaveLength(1);
-  expect(rows('APP_ACTIVE')[0].data.away_ms).toBe(7 * 3600e3);
+  expect(rows('APP_ACTIVE')).toHaveLength(1);
   expect(rows('APP_FREEZE')).toHaveLength(1);
 });
 
@@ -224,9 +225,32 @@ test('upload helpers mark only the rows that were sent', async () => {
   expect(rows().filter(r => r.sync_to_server === 0).length).toBe(
     rows().length - 100,
   );
-  DB.pruneDiagnosticLogs(10);
+  // The limit is 10, but the rows that are not on the server stay.
+  const unsent = rows().filter(r => r.sync_to_server === 0).length;
+  DB.deleteSyncedLogsOverLimit(10);
   await wait(10);
-  expect(rows()).toHaveLength(10);
+  expect(rows()).toHaveLength(unsent);
+});
+
+test('only logs older than 20 days that are on the server are deleted', async () => {
+  const D = await launch();
+  ['OLD_SENT', 'OLD_UNSENT', 'NEW_SENT', 'NEW_UNSENT'].forEach(type =>
+    D.logEvent(type),
+  );
+  await wait(50);
+  const daysAgo = days => new Date(Date.now() - days * 864e5).toISOString();
+  const set = mockState.db.prepare(
+    'UPDATE diagnostic_logs SET timestamp = ?, sync_to_server = ? WHERE type = ?',
+  );
+  set.run(daysAgo(20.1), 1, 'OLD_SENT');
+  set.run(daysAgo(90), 0, 'OLD_UNSENT');
+  set.run(daysAgo(19.9), 1, 'NEW_SENT');
+  await launch(); // Opening the app runs the clean up.
+  const types = rows().map(r => r.type);
+  expect(types).not.toContain('OLD_SENT');
+  expect(types).toEqual(
+    expect.arrayContaining(['OLD_UNSENT', 'NEW_SENT', 'NEW_UNSENT']),
+  );
 });
 
 test('splash and login activity is not recorded', async () => {
@@ -289,12 +313,8 @@ test('still works on a table made with the older, wider columns', async () => {
     'type',
     'timestamp',
     'user_id',
-    'user_name',
-    'build_number',
     'free_storage_bytes',
     'total_storage_bytes',
-    'app_state',
-    'screen',
     'data',
     'sync_to_server',
   ]);
@@ -314,6 +334,115 @@ test('clearing deletes every row and logging carries on', async () => {
   const failed = clearDiagnosticLogs();
   await wait(10);
   expect(await failed).toBe(false);
+});
+
+const BASIC = [
+  'CAMERA_PERMISSION',
+  'POPUP_OPENED',
+  'POPUP_CLOSED',
+  'PENDING_RECORDS_DELETED',
+  'APP_INACTIVE',
+  'APP_ACTIVE',
+  'APP_BACKGROUND',
+];
+const BASIC_FIELDS = [
+  'event_id',
+  'id',
+  'session_id',
+  'sync_to_server',
+  'timestamp',
+  'type',
+];
+
+test.each(BASIC)(
+  '%s stores, shows and uploads only basic fields',
+  async type => {
+    let sent;
+    const D = await launch(async (url, { body }) => {
+      sent = JSON.parse(body).logs;
+      return { ok: true, status: 200, text: async () => '{}' };
+    });
+    D.setDiagnosticUserProvider(() => ({ id: 9, name: 'Dammam' }));
+    D.logEvent(type, { employee_id: 7 });
+    await wait(50);
+    const filled = Object.entries(rows(type)[0]).filter(([, v]) => v !== null);
+    expect(filled.map(([k]) => k).sort()).toEqual(BASIC_FIELDS);
+
+    // As if an older version had saved the row with everything in it.
+    mockState.db.exec(
+      `UPDATE diagnostic_logs SET user_id = 9, data = '{"a":1}'`,
+    );
+    const all = require('../DB/DiagnosticLogs').getAllDiagnosticLogs();
+    require('../Diagnostics/upload').uploadDiagnosticLogs(9, 'tok');
+    await wait(100);
+    for (const logs of [await all, sent]) {
+      const log = logs.find(l => l.type === type);
+      expect(Object.keys(log).sort()).toEqual(BASIC_FIELDS);
+      expect(logs.find(l => l.type === 'APP_START').data).toEqual({ a: 1 });
+    }
+  },
+);
+
+test('only PUSH_SUCCESS has a build number', async () => {
+  const D = await launch();
+  D.logEvent('PUSH_SUCCESS', { count: 1 });
+  D.logEvent('PUSH_FAILED', { count: 1 });
+  await wait(50);
+  expect(rows('PUSH_SUCCESS')[0].build_number).toBe('32');
+  expect(rows('PUSH_FAILED')[0].build_number).toBe(null);
+  // As if an older version had saved it on every row.
+  mockState.db.exec("UPDATE diagnostic_logs SET build_number = '31'");
+  const DB = require('../DB/DiagnosticLogs');
+  const reads = [DB.getAllDiagnosticLogs(), DB.getUnsyncedDiagnosticLogs()];
+  await wait(50);
+  for (const logs of await Promise.all(reads)) {
+    const having = logs.filter(l => 'build_number' in l).map(l => l.type);
+    expect(having).toEqual(['PUSH_SUCCESS']);
+  }
+});
+
+test('app_state is never shown or uploaded, a kill in use is still found', async () => {
+  const D = await launch();
+  D.logEvent('CAPTURE_STARTED');
+  await wait(50);
+  const DB = require('../DB/DiagnosticLogs');
+  const reads = [DB.getAllDiagnosticLogs(), DB.getUnsyncedDiagnosticLogs()];
+  await wait(50);
+  for (const logs of await Promise.all(reads)) {
+    expect(logs).toHaveLength(2);
+    expect(logs.filter(l => 'app_state' in l)).toEqual([]);
+  }
+  // A tablet open for weeks: its APP_START was uploaded and cleaned up.
+  mockState.db.exec("DELETE FROM diagnostic_logs WHERE type = 'APP_START'");
+  await launch();
+  expect(rows('UNEXPECTED_EXIT')).toHaveLength(1);
+  // Opened in the background and closed there.
+  mockState.db.exec(
+    "UPDATE diagnostic_logs SET app_state = 'background' WHERE type = 'APP_START'",
+  );
+  await launch();
+  expect(rows('UNEXPECTED_EXIT')).toHaveLength(1);
+});
+
+test('a kill in use is still found when the last log has basic fields', async () => {
+  const D = await launch();
+  D.setDiagnosticUserProvider(() => ({ id: 9 }));
+  D.logEvent('CAPTURE_STARTED');
+  appState('inactive');
+  appState('active');
+  D.logEvent('POPUP_OPENED');
+  await wait(50);
+  await launch();
+  expect(rows('UNEXPECTED_EXIT')[0].data).toMatchObject({
+    last_event: 'POPUP_OPENED',
+    last_user_id: 9,
+  });
+  // A push that finishes after leaving the app is not a kill in use.
+  appState('background');
+  require('../Diagnostics').logEvent('PENDING_RECORDS_DELETED');
+  await wait(50);
+  await launch();
+  expect(rows('UNEXPECTED_EXIT')).toHaveLength(1);
 });
 
 describe('upload to the server', () => {
@@ -344,13 +473,13 @@ describe('upload to the server', () => {
   });
   afterEach(() => console.log.mockRestore());
 
-  test('sends everything in batches of 100, once only', async () => {
+  test('sends everything in batches of 40, once only', async () => {
     const upload = await start(249, acceptAll);
     upload(21, 'tok');
     upload(21, 'tok'); // A second visit while the first upload is running.
     await wait(1000);
     const sent = acceptAll.mock.calls.map(c => JSON.parse(c[1].body).logs);
-    expect(sent.map(l => l.length)).toEqual([100, 100, 50]);
+    expect(sent.map(l => l.length)).toEqual([...Array(6).fill(40), 10]);
     expect(new Set(sent.flat().map(l => l.event_id)).size).toBe(250);
     expect(sent[0][1]).toMatchObject({
       type: 'CAPTURE_STARTED',
@@ -359,16 +488,14 @@ describe('upload to the server', () => {
     });
     const [url, options] = acceptAll.mock.calls[0];
     const { DatabaseName } = require('../Constants/ApiConstants').default;
-    expect(url).toBe(
-      `${URL}/user/21/diagnostic/push_logs?db=${DatabaseName}`,
-    );
+    expect(url).toBe(`${URL}/user/21/diagnostic/push_logs?db=${DatabaseName}`);
     expect(options.method).toBe('POST');
     expect(options.headers.Authorization).toBe('Bearer tok');
     expect(unsynced()).toHaveLength(0);
 
     upload(21, 'tok');
     await wait(1000);
-    expect(acceptAll).toHaveBeenCalledTimes(3);
+    expect(acceptAll).toHaveBeenCalledTimes(7);
   });
 
   test('rejected logs are finished, unstored and missing ones are retried', async () => {

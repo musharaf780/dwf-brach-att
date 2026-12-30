@@ -27,11 +27,8 @@ const rootReducer = combineReducers({
 const store = createStore(rootReducer, applyMiddleware(ReduxThunk));
 
 setDiagnosticUserProvider(() => {
-  const { loginSuccess, userInformation } = store.getState().auth;
-  return {
-    id: loginSuccess?.user_id,
-    name: loginSuccess ? userInformation?.name : null,
-  };
+  const { loginSuccess } = store.getState().auth;
+  return { id: loginSuccess?.user_id };
 });
 
 const App = () => {

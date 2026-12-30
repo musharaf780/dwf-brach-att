@@ -1,4 +1,5 @@
 import SQLite from 'react-native-sqlite-storage';
+import { BASIC_TYPES, DiagnosticType } from '../Diagnostics/DiagnosticTypes';
 
 // Kept in its own database file, so a problem here can never lock, corrupt or
 // slow down the attendance databases.
@@ -10,12 +11,10 @@ const COLUMNS = [
   'type',
   'timestamp',
   'user_id',
-  'user_name',
   'build_number',
   'free_storage_bytes',
   'total_storage_bytes',
   'app_state',
-  'screen',
   'data',
 ];
 
@@ -46,6 +45,19 @@ const toArray = result => {
     rows.push(result.rows.item(i));
   }
   return rows;
+};
+
+// How a row leaves this file. Rows saved by older versions are trimmed as well.
+const toLog = row => {
+  const sync_to_server = row.sync_to_server === 1;
+  if (!BASIC_TYPES.has(row.type)) {
+    const log = { ...row, sync_to_server };
+    delete log.app_state;
+    if (row.type !== DiagnosticType.PUSH_SUCCESS) delete log.build_number;
+    return log;
+  }
+  const { id, event_id, session_id, type, timestamp } = row;
+  return { id, event_id, session_id, type, timestamp, sync_to_server };
 };
 
 export const initDiagnosticLogsDB = async () => {
@@ -108,26 +120,60 @@ export const insertDiagnosticLogs = logs =>
     }
   });
 
-export const getLastDiagnosticLog = async () =>
-  toArray(
+// The last event, with the app state and user its session ended with.
+// The state comes from APP_START and the APP_ACTIVE, APP_INACTIVE and
+// APP_BACKGROUND events after it. If those were cleaned up, the app has been
+// open without a break since, so it was active.
+export const getLastDiagnosticLog = async () => {
+  const [last] = toArray(
     await run('SELECT * FROM diagnostic_logs ORDER BY id DESC LIMIT 1;'),
-  )[0] || null;
+  );
+  if (!last) return null;
+  const [state] = toArray(
+    await run(
+      `SELECT CASE type WHEN 'APP_ACTIVE' THEN 'active'
+          WHEN 'APP_INACTIVE' THEN 'inactive'
+          WHEN 'APP_BACKGROUND' THEN 'background' ELSE app_state END AS app_state
+        FROM diagnostic_logs
+        WHERE session_id = ? AND (app_state IS NOT NULL
+          OR type IN ('APP_ACTIVE', 'APP_INACTIVE', 'APP_BACKGROUND'))
+        ORDER BY id DESC LIMIT 1;`,
+      [last.session_id],
+    ),
+  );
+  const [user] = toArray(
+    await run(
+      `SELECT user_id FROM diagnostic_logs
+        WHERE session_id = ? AND user_id IS NOT NULL ORDER BY id DESC LIMIT 1;`,
+      [last.session_id],
+    ),
+  );
+  return { ...last, app_state: 'active', ...state, ...user };
+};
 
 // Every row, oldest first, with "data" as an object instead of JSON text.
 export const getAllDiagnosticLogs = async () =>
   toArray(
     await run(`SELECT ${ALL_COLUMNS} FROM diagnostic_logs ORDER BY id;`),
   ).map(row => {
-    let data = row.data;
+    const log = toLog(row);
+    if (!('data' in log)) return log;
     try {
-      data = JSON.parse(row.data);
+      log.data = JSON.parse(log.data);
     } catch (e) {}
-    return { ...row, data, sync_to_server: row.sync_to_server === 1 };
+    return log;
   });
 
-export const pruneDiagnosticLogs = maxRows =>
+// Both of these delete only rows the server already has.
+export const deleteSyncedLogsBefore = date =>
   run(
-    `DELETE FROM diagnostic_logs WHERE id <=
+    'DELETE FROM diagnostic_logs WHERE sync_to_server = 1 AND timestamp < ?;',
+    [date.toISOString()],
+  );
+
+export const deleteSyncedLogsOverLimit = maxRows =>
+  run(
+    `DELETE FROM diagnostic_logs WHERE sync_to_server = 1 AND id <=
       (SELECT id FROM diagnostic_logs ORDER BY id DESC LIMIT 1 OFFSET ?);`,
     [maxRows],
   );
@@ -143,7 +189,7 @@ export const getUnsyncedDiagnosticLogs = async (limit = 100, afterId = 0) =>
       `SELECT ${ALL_COLUMNS} FROM diagnostic_logs WHERE sync_to_server = 0 AND id > ? ORDER BY id LIMIT ?;`,
       [afterId, limit],
     ),
-  ).map(row => ({ ...row, sync_to_server: row.sync_to_server === 1 }));
+  ).map(toLog);
 
 export const markDiagnosticLogsSynced = async ids => {
   if (!ids?.length) return true;

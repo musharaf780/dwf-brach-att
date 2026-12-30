@@ -8,9 +8,10 @@ import {
   initDiagnosticLogsDB,
   insertDiagnosticLogs,
   getLastDiagnosticLog,
-  pruneDiagnosticLogs,
+  deleteSyncedLogsBefore,
+  deleteSyncedLogsOverLimit,
 } from '../DB/DiagnosticLogs';
-import { DiagnosticType } from './DiagnosticTypes';
+import { BASIC_TYPES, DiagnosticType } from './DiagnosticTypes';
 import { toSafeJson, safeUrl } from './sanitize';
 
 export { DiagnosticType };
@@ -18,7 +19,7 @@ export { DiagnosticType };
 // Set to false to switch the whole feature off.
 const DIAGNOSTICS_ENABLED = true;
 
-const MAX_ROWS = 20000;
+const KEEP_MS = 20 * 24 * 60 * 60 * 1000; // 20 days
 const MAX_ROWS_LOW_STORAGE = 2000;
 const LOW_STORAGE_BYTES = 200 * 1024 * 1024;
 const MAX_QUEUE = 500;
@@ -92,12 +93,13 @@ const refreshStorage = async () => {
   } catch (e) {}
 };
 
-const prune = () =>
-  pruneDiagnosticLogs(
-    storage.free !== null && storage.free < LOW_STORAGE_BYTES
-      ? MAX_ROWS_LOW_STORAGE
-      : MAX_ROWS,
-  );
+// Logs that are not on the server yet are never deleted here, however old.
+const prune = async () => {
+  await deleteSyncedLogsBefore(new Date(now() - KEEP_MS));
+  if (storage.free !== null && storage.free < LOW_STORAGE_BYTES) {
+    await deleteSyncedLogsOverLimit(MAX_ROWS_LOW_STORAGE);
+  }
+};
 
 const drain = async () => {
   while (queue.length) {
@@ -135,19 +137,23 @@ const flush = () => {
 };
 
 const buildLog = (type, data) => {
-  const user = quiet(getUser) || {};
-  return {
+  const basic = {
     event_id: newId(),
     session_id: sessionId,
     type,
     timestamp: new Date().toISOString(),
+  };
+  if (BASIC_TYPES.has(type)) return basic;
+  const user = quiet(getUser) || {};
+  return {
+    ...basic,
     user_id: user.id,
-    user_name: user.name,
-    build_number: buildNumber,
+    // Only needed to know which build sent the attendance.
+    build_number: type === DiagnosticType.PUSH_SUCCESS ? buildNumber : null,
     free_storage_bytes: storage.free,
     total_storage_bytes: storage.total,
-    app_state: AppState.currentState,
-    screen,
+    // Never shown or uploaded. The next launch uses it to detect a kill.
+    app_state: type === DiagnosticType.APP_START ? AppState.currentState : null,
     data: toSafeJson(data),
   };
 };
@@ -166,7 +172,7 @@ export const setDiagnosticUserProvider = provider => {
   getUser = provider;
 };
 
-// Fills the "screen" column of every log.
+// Only used to skip the untracked screens. It is not saved in the logs.
 export const setDiagnosticScreen = name => {
   if (name) screen = name;
 };
@@ -343,7 +349,6 @@ const reportPreviousSession = last => {
     previous_session: last.session_id,
     last_event: last.type,
     last_event_at: last.timestamp,
-    last_screen: last.screen,
     last_user_id: last.user_id,
     after_js_crash: last.type === DiagnosticType.APP_CRASH,
   });
