@@ -14,7 +14,6 @@ import {
   Linking,
   AppState,
   Button,
-  InteractionManager,
 } from 'react-native';
 import {
   widthPercentageToDP as wp,
@@ -132,6 +131,7 @@ const DashboardPortrait = props => {
         employee_id,
         reason: 'camera not ready',
       });
+      ShowToast('error', 'Camera not ready', 'Please press Capture again.');
       return;
     }
 
@@ -175,6 +175,7 @@ const DashboardPortrait = props => {
     } catch (error) {
       console.log('Error capturing photo:', error);
       logEvent(DiagnosticType.CAPTURE_FAILED, { employee_id, error });
+      ShowToast('error', 'Photo not taken', 'Please press Capture again.');
     } finally {
       isCapturingRef.current = false;
     }
@@ -216,79 +217,81 @@ const DashboardPortrait = props => {
     }
 
     setIsSaving(true);
-    InteractionManager.runAfterInteractions(async () => {
-      try {
-        const currentDate = new Date();
-        const utcDate = new Date(currentDate.toUTCString());
-        const formattedDate = utcDate
-          .toISOString()
-          .slice(0, 19)
-          .replace('T', ' ');
+    try {
+      const currentDate = new Date();
+      const utcDate = new Date(currentDate.toUTCString());
+      const formattedDate = utcDate
+        .toISOString()
+        .slice(0, 19)
+        .replace('T', ' ');
 
-        const padZeros = num => String(num).padStart(6, '0');
-        const formatMs = num => String(num).padEnd(3, '0').slice(0, 3);
+      const padZeros = num => String(num).padStart(6, '0');
+      const formatMs = num => String(num).padEnd(3, '0').slice(0, 3);
 
-        const [dateParts, timeParts] = formattedDate
-          .split(' ')
-          .map(part => part.split(/[-:]/));
+      const [dateParts, timeParts] = formattedDate
+        .split(' ')
+        .map(part => part.split(/[-:]/));
 
-        const ModifiedUniqueString = `${dateParts[0]}${dateParts[1]}${dateParts[2]
-          }${timeParts[0]}${timeParts[1]}${timeParts[2]}${formatMs(
-            currentDate.getMilliseconds(),
-          )}${padZeros(employee.id)}${employee?.checkIn ? 2 : 1}`;
+      const ModifiedUniqueString = `${dateParts[0]}${dateParts[1]}${dateParts[2]
+        }${timeParts[0]}${timeParts[1]}${timeParts[2]}${formatMs(
+          currentDate.getMilliseconds(),
+        )}${padZeros(employee.id)}${employee?.checkIn ? 2 : 1}`;
 
-        const data = {
-          api_call_for: employee.checkIn ? 'checkout' : 'checkin',
-          employee_id: employee.id,
-          emp_name: employee.value,
-          add_date_flag: true,
-          last_sync_seq: ModifiedUniqueString,
-          isPushed: 0,
-          createAt: '2025-12-20 08:45:16',
-          attachment: {
-            name: currentDate.toString(),
-            type: 'binary',
-            datas: imageString, // base64 already small
-          },
-        };
+      const data = {
+        api_call_for: employee.checkIn ? 'checkout' : 'checkin',
+        employee_id: employee.id,
+        emp_name: employee.value,
+        add_date_flag: true,
+        last_sync_seq: ModifiedUniqueString,
+        isPushed: 0,
+        createAt: '2025-12-20 08:45:16',
+        attachment: {
+          name: currentDate.toString(),
+          type: 'binary',
+          datas: imageString, // base64 already small
+        },
+      };
 
-        const attendance = {
-          employee_id: data.employee_id,
-          employee_name: data.emp_name,
-          action: data.api_call_for,
-          last_sync_seq: data.last_sync_seq,
-          base64_length: imageString?.length,
-        };
-        logEvent(DiagnosticType.PROCEED_STARTED, attendance);
+      const attendance = {
+        employee_id: data.employee_id,
+        employee_name: data.emp_name,
+        action: data.api_call_for,
+        last_sync_seq: data.last_sync_seq,
+        base64_length: imageString?.length,
+      };
+      logEvent(DiagnosticType.PROCEED_STARTED, attendance);
 
-        const insertResult = await insertAttendanceRecord(data);
-        logEvent(DiagnosticType.ATTENDANCE_SAVED, {
-          ...attendance,
-          local_id: insertResult?.insertId,
-        });
+      const insertResult = await insertAttendanceRecord(data);
+      logEvent(DiagnosticType.ATTENDANCE_SAVED, {
+        ...attendance,
+        local_id: insertResult?.insertId,
+      });
 
-        if (insertResult) {
-          // Refreshes the Check In/Out button and the pending count.
-          toggleEmployeeCheckIn(employee.id).then(GetTheListFromLocal);
-          closeOwnPopup();
-          ShowToast(
-            'success',
-            'Attendance session',
-            'Shift saved successfully',
-          );
-        }
-      } catch (error) {
-        logEvent(DiagnosticType.ATTENDANCE_SAVE_FAILED, {
-          employee_id: employee.id,
-          error,
-        });
+      if (insertResult) {
+        // Refreshes the Check In/Out button and the pending count.
+        toggleEmployeeCheckIn(employee.id).then(GetTheListFromLocal);
         closeOwnPopup();
-        ShowToast('error', 'Attendance session', 'Something went wrong');
-      } finally {
-        isProcessingRef.current = false;
-        setIsSaving(false);
+        ShowToast(
+          'success',
+          'Attendance session',
+          'Shift saved successfully',
+        );
       }
-    });
+    } catch (error) {
+      logEvent(DiagnosticType.ATTENDANCE_SAVE_FAILED, {
+        employee_id: employee.id,
+        error,
+      });
+      // The popup and photo stay, so the save can be tried again.
+      ShowToast(
+        'error',
+        `NOT saved: ${employee.value}`,
+        'Please press Proceed again.',
+      );
+    } finally {
+      isProcessingRef.current = false;
+      setIsSaving(false);
+    }
   };
 
   const refreshCounts = () => {

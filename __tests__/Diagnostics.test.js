@@ -315,3 +315,100 @@ test('clearing deletes every row and logging carries on', async () => {
   await wait(10);
   expect(await failed).toBe(false);
 });
+
+describe('upload to the server', () => {
+  const reply = body => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify(body),
+  });
+  const start = async (count, server) => {
+    const D = await launch(server);
+    for (let i = 0; i < count; i++) {
+      D.logEvent('CAPTURE_STARTED', { employee_id: i });
+    }
+    await wait(500);
+    return require('../Diagnostics/upload').uploadDiagnosticLogs;
+  };
+  const unsynced = () => rows().filter(r => r.sync_to_server === 0);
+  const acceptAll = jest.fn(async (url, { body }) =>
+    reply({
+      success: true,
+      synced_event_ids: JSON.parse(body).logs.map(l => l.event_id),
+      rejected_logs: [],
+    }),
+  );
+  beforeEach(() => {
+    acceptAll.mockClear();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => console.log.mockRestore());
+
+  test('sends everything in batches of 100, once only', async () => {
+    const upload = await start(249, acceptAll);
+    upload(21, 'tok');
+    upload(21, 'tok'); // A second visit while the first upload is running.
+    await wait(1000);
+    const sent = acceptAll.mock.calls.map(c => JSON.parse(c[1].body).logs);
+    expect(sent.map(l => l.length)).toEqual([100, 100, 50]);
+    expect(new Set(sent.flat().map(l => l.event_id)).size).toBe(250);
+    expect(sent[0][1]).toMatchObject({
+      type: 'CAPTURE_STARTED',
+      data: { employee_id: 0 },
+      sync_to_server: false,
+    });
+    const [url, options] = acceptAll.mock.calls[0];
+    const { DatabaseName } = require('../Constants/ApiConstants').default;
+    expect(url).toBe(
+      `${URL}/user/21/diagnostic/push_logs?db=${DatabaseName}`,
+    );
+    expect(options.method).toBe('POST');
+    expect(options.headers.Authorization).toBe('Bearer tok');
+    expect(unsynced()).toHaveLength(0);
+
+    upload(21, 'tok');
+    await wait(1000);
+    expect(acceptAll).toHaveBeenCalledTimes(3);
+  });
+
+  test('rejected logs are finished, unstored and missing ones are retried', async () => {
+    const upload = await start(3, async (url, { body }) => {
+      const ids = JSON.parse(body).logs.map(l => l.event_id);
+      return reply({
+        success: true,
+        synced_event_ids: [ids[0]],
+        rejected_logs: [
+          { event_id: ids[1], error: 'timestamp is not a valid date' },
+          { event_id: ids[2], error: 'could not be stored' },
+        ],
+      });
+    });
+    upload(21, 'tok');
+    await wait(1000);
+    expect(rows().map(r => r.sync_to_server)).toEqual([1, 1, 0, 0]);
+  });
+
+  test.each([
+    ['401', async () => ({ ok: false, status: 401, text: async () => '{}' })],
+    ['success false', async () => reply({ success: false })],
+    ['offline', () => Promise.reject(new TypeError('Network request failed'))],
+    [
+      'no answer',
+      (url, { signal }) =>
+        new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(new Error('Aborted'))),
+        ),
+    ],
+  ])('%s: nothing is marked and the next visit retries', async (_, bad) => {
+    let server = bad;
+    const upload = await start(2, (...args) => server(...args));
+    upload(21, 'tok');
+    await wait(31000);
+    expect(rows()).toHaveLength(3); // No log about the failed upload.
+    expect(unsynced()).toHaveLength(3);
+    server = acceptAll;
+    upload(21, 'tok');
+    await wait(1000);
+    expect(unsynced()).toHaveLength(0);
+  });
+});

@@ -32,14 +32,17 @@ export const initEmployeePendingShiftDB = () => {
   });
 };
 
+// Resolves only after the record is committed, and always resolves or rejects.
 export const insertAttendanceRecord = data => {
   return new Promise((resolve, reject) => {
     try {
       const attachmentJSON = JSON.stringify(data.attachment || {});
 
-      db.transaction(tx => {
-        tx.executeSql(
-          `INSERT INTO attendance_records (
+      let inserted;
+      db.transaction(
+        tx => {
+          tx.executeSql(
+            `INSERT INTO attendance_records (
             api_call_for,
             employee_id,
             add_date_flag,
@@ -50,27 +53,28 @@ export const insertAttendanceRecord = data => {
             createdAt,
             emp_name
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            data.api_call_for,
-            data.employee_id,
-            data.add_date_flag ? 1 : 0,
-            data.loc_date || new Date().toISOString(),
-            attachmentJSON,
-            data.last_sync_seq,
-            data.isPushed ?? 0,
-            new Date().toISOString(),
-            data.emp_name,
-          ],
-          (_, result) => {
-            console.log('✅ Insert attendance success:', result);
-            resolve(result);
-          },
-          (_, err) => {
-            console.log('❌ Insert attendance error:', err.message);
-            reject(err);
-          },
-        );
-      });
+            [
+              data.api_call_for,
+              data.employee_id,
+              data.add_date_flag ? 1 : 0,
+              data.loc_date || new Date().toISOString(),
+              attachmentJSON,
+              data.last_sync_seq,
+              data.isPushed ?? 0,
+              new Date().toISOString(),
+              data.emp_name,
+            ],
+            (_, result) => {
+              inserted = result;
+            },
+          );
+        },
+        err => {
+          console.log('❌ Insert attendance error:', err.message);
+          reject(err);
+        },
+        () => resolve(inserted),
+      );
     } catch (err) {
       console.log('❌ JSON stringify error:', err);
       reject(err);

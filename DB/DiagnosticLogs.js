@@ -137,11 +137,11 @@ export const clearDiagnosticLogs = async () =>
   (await run('DELETE FROM diagnostic_logs;')) !== null;
 
 // For the upload API: read a batch, send it, then mark exactly those ids.
-export const getUnsyncedDiagnosticLogs = async (limit = 100) =>
+export const getUnsyncedDiagnosticLogs = async (limit = 100, afterId = 0) =>
   toArray(
     await run(
-      `SELECT ${ALL_COLUMNS} FROM diagnostic_logs WHERE sync_to_server = 0 ORDER BY id LIMIT ?;`,
-      [limit],
+      `SELECT ${ALL_COLUMNS} FROM diagnostic_logs WHERE sync_to_server = 0 AND id > ? ORDER BY id LIMIT ?;`,
+      [afterId, limit],
     ),
   ).map(row => ({ ...row, sync_to_server: row.sync_to_server === 1 }));
 

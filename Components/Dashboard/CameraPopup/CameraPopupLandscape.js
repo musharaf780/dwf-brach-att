@@ -14,6 +14,7 @@ import { ThemeColors } from '../../../Constants/Color';
 import Heading from '../../Heading';
 import AuthButton from '../../AuthButton';
 import Paragraph from '../../Paragraph';
+import SavingOverlay from './SavingOverlay';
 
 const CameraPopupLandscape = ({
   visible,
@@ -106,6 +107,7 @@ const CameraPopupLandscape = ({
                   />
                 </TouchableOpacity>
               </View>
+              {loading && <SavingOverlay />}
             </View>
           </View>
         </View>

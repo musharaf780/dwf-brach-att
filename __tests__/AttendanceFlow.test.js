@@ -45,6 +45,7 @@ const PENDING = 'employeePendingShift.db';
 let dbs;
 let delay;
 let employeeReads;
+let failSql;
 const native = {
   open: ({ name }, ok) => {
     dbs[name] = new DatabaseSync(':memory:');
@@ -53,25 +54,33 @@ const native = {
   backgroundExecuteSqlBatch: ({ dbargs, executes }, ok) => {
     const db = dbs[dbargs.dbname];
     const all = executes.map(e => e.sql).join(' ');
-    if (/SELECT \* FROM employees/.test(all)) employeeReads += 1;
     setTimeout(
       () =>
         ok(
           executes.map(({ sql, params }) => {
-            const st = db.prepare(sql);
-            const values = params.map(p => p ?? null);
-            if (/^\s*select/i.test(sql)) {
-              const rows = st.all(...values).map(r => ({ ...r }));
-              return { type: 'success', result: { rows } };
+            try {
+              if (dbargs.dbname === PENDING && failSql?.test(sql)) {
+                // SQLite rolls back by itself when the disk is full at commit.
+                if (/COMMIT/.test(sql) && db.isTransaction) db.exec('ROLLBACK');
+                throw new Error('disk full');
+              }
+              const st = db.prepare(sql);
+              const values = params.map(p => p ?? null);
+              if (/^\s*select/i.test(sql)) {
+                const rows = st.all(...values).map(r => ({ ...r }));
+                return { type: 'success', result: { rows } };
+              }
+              const r = st.run(...values);
+              return {
+                type: 'success',
+                result: {
+                  insertId: Number(r.lastInsertRowid),
+                  rowsAffected: Number(r.changes),
+                },
+              };
+            } catch ({ message }) {
+              return { type: 'error', result: { code: 0, message } };
             }
-            const r = st.run(...values);
-            return {
-              type: 'success',
-              result: {
-                insertId: Number(r.lastInsertRowid),
-                rowsAffected: Number(r.changes),
-              },
-            };
           }),
         ),
       delay(dbargs.dbname, all),
@@ -89,7 +98,11 @@ describe.each([
   const tiles = () => tree.root.findAllByType(Tile);
   const tap = i => act(async () => tiles()[i].props.onItemClick());
   const capture = () => act(async () => popup().onCapture());
-  const proceed = () => act(async () => popup().onProceed());
+  // Not awaited: the save only ends when the fake clock moves.
+  const proceed = () =>
+    act(async () => {
+      popup().onProceed();
+    });
   const close = () => act(async () => popup().onClose());
   const pending = () =>
     dbs[PENDING].prepare('SELECT * FROM attendance_records').all();
@@ -119,6 +132,7 @@ describe.each([
     jest.spyOn(console, 'error').mockImplementation(() => {});
     dbs = {};
     delay = () => 1;
+    failSql = null;
     posts = [];
     push = async () => ({ record_id: 1 });
     mockPermission = async () => 'granted';
@@ -278,6 +292,66 @@ describe.each([
     await advance(3000);
     expect(pending().map(r => r.employee_id)).toEqual([1, 2]);
     expect(messages()).not.toContain('No employee selected');
+  });
+
+  test('the user is held on a waiting screen until the save is done', async () => {
+    push = async () => ({ error: 'server down' });
+    await tap(0);
+    await advance(50);
+    await capture();
+    delay = (db, sql) => (/INSERT/.test(sql) ? 12000 : 1);
+    await proceed();
+    const shown = () => textOf(tree.root.findByType(Popup));
+    expect(shown()).toContain('Saving attendance');
+    await advance(11000);
+    expect(shown()).toContain('Not saved yet');
+    expect(messages()).not.toContain('Shift saved successfully');
+    await advance(2000);
+    expect(popup().visible).toBe(false);
+    expect(messages()).toContain('Shift saved successfully');
+    expect(pending()).toHaveLength(1);
+  });
+
+  test.each([
+    ['every step', /./],
+    ['insert', /INSERT/],
+    ['commit', /COMMIT/],
+  ])(
+    'storage error at %s: photo is kept and Proceed works again',
+    async (_, sql) => {
+      push = async () => ({ error: 'server down' });
+      await tap(0);
+      await advance(50);
+      await capture();
+      failSql = sql;
+      await proceed();
+      await advance(500);
+      expect(messages()).not.toContain('Shift saved successfully');
+      expect(messages()).toContain('Please press Proceed again.');
+      expect(popup()).toMatchObject({ visible: true, loading: false });
+      expect(popup().imageHave).toBeTruthy();
+      expect(pending()).toHaveLength(0);
+      failSql = null;
+      await proceed();
+      await advance(500);
+      expect(messages()).toContain('Shift saved successfully');
+      expect(popup().visible).toBe(false);
+      expect(pending()).toHaveLength(1);
+    },
+  );
+
+  test('a camera error tells the user and Capture works again', async () => {
+    const takePhoto = mockTakePhoto;
+    mockTakePhoto = async () => {
+      throw new Error('camera error');
+    };
+    await tap(0);
+    await advance(50);
+    await capture();
+    expect(messages()).toContain('Please press Capture again.');
+    mockTakePhoto = takePhoto;
+    await capture();
+    expect(popup().imageHave).toBeTruthy();
   });
 
   test('a late photo never appears in another employee popup', async () => {
