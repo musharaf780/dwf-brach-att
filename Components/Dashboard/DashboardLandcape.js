@@ -47,6 +47,7 @@ import {
 } from '../../DB/DiagnosticLogs';
 import PushRecordsToServerModal from '../PushRecordsToServerModal';
 import ApiConstants from '../../Constants/ApiConstants';
+import { CheckSessionAction } from '../../Store/Actions/SessionAction';
 import DeviceInfo from 'react-native-device-info';
 import NetInfo from '@react-native-community/netinfo';
 import { Button } from 'react-native';
@@ -543,6 +544,7 @@ const DashboardLandcape = props => {
   };
   useFocusEffect(
     useCallback(() => {
+      if (!loginSuccess?.access_token) return;
       refreshCounts();
       PushRecordToServer(false);
       ExecuteSyncRecord();
@@ -561,7 +563,8 @@ const DashboardLandcape = props => {
       return () => {
         subscription.remove();
       };
-    }, []),
+      // Runs again after a token refresh, so the new token is used.
+    }, [loginSuccess?.access_token]),
   );
 
 
@@ -648,39 +651,8 @@ const DashboardLandcape = props => {
   );
 
 
-  const CheckTokenValidation = () => {
-    try {
-      const myHeaders = new Headers();
-      myHeaders.append('Authorization', `Bearer ${loginSuccess.access_token}`);
-
-      const requestOptions = {
-        method: 'GET',
-        headers: myHeaders,
-        redirect: 'follow',
-      };
-
-      fetch(
-        `${ApiConstants.BaseUrl}/employee/hit_token`,
-        requestOptions,
-      )
-        .then(async response => {
-          const result = await response.json().catch(() => null);
-          if (response.status !== 200) {
-            logEvent(DiagnosticType.SESSION_CHECK_FAILED, {
-              checked_by: 'tablet dashboard',
-              status: response.status,
-            });
-            // dispatch(AuthAction.UserLogoutAction(loginSuccess?.user_id, loginSuccess?.access_token));
-            props.logoutPress()
-            // props.navigation.replace('LoginScreen');
-          }
-          console.log(response.status, JSON.stringify(result), "I AMERE")
-        })
-        .catch(error => console.error(error));
-    } catch (error) {
-      console.log('Logout error:', error.message);
-    }
-  };
+  const CheckTokenValidation = () =>
+    dispatch(CheckSessionAction('tablet dashboard', () => props.logoutPress()));
 
   return (
     <View style={styles.mainContainer}>

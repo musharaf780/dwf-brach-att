@@ -47,6 +47,7 @@ import { ShowToast } from '../ShowToast';
 import { DiagnosticType, logEvent } from '../../Diagnostics';
 import { uploadDiagnosticLogs } from '../../Diagnostics/upload';
 import ApiConstants from '../../Constants/ApiConstants';
+import { CheckSessionAction } from '../../Store/Actions/SessionAction';
 import PushRecordsToServerModal from '../PushRecordsToServerModal';
 import NetInfo from '@react-native-community/netinfo';
 import { loadTensorflowModel } from 'react-native-fast-tflite';
@@ -497,6 +498,7 @@ const DashboardPortrait = props => {
 
   useFocusEffect(
     useCallback(() => {
+      if (!loginSuccess?.access_token) return;
       refreshCounts();
       PushRecordToServer(false);
       ExecuteSyncRecord();
@@ -515,7 +517,8 @@ const DashboardPortrait = props => {
       return () => {
         subscription.remove();
       };
-    }, []),
+      // Runs again after a token refresh, so the new token is used.
+    }, [loginSuccess?.access_token]),
   );
 
 
@@ -592,39 +595,8 @@ const DashboardPortrait = props => {
   }
 
 
-  const CheckTokenValidation = () => {
-    try {
-      const myHeaders = new Headers();
-      myHeaders.append('Authorization', `Bearer ${loginSuccess.access_token}`);
-
-      const requestOptions = {
-        method: 'GET',
-        headers: myHeaders,
-        redirect: 'follow',
-      };
-
-      fetch(
-        `${ApiConstants.BaseUrl}/employee/hit_token`,
-        requestOptions,
-      )
-        .then(async response => {
-          const result = await response.json().catch(() => null);
-          if (response.status !== 200) {
-            logEvent(DiagnosticType.SESSION_CHECK_FAILED, {
-              checked_by: 'phone dashboard',
-              status: response.status,
-            });
-
-            props.logoutPress()
-
-          }
-          console.log(response.status, JSON.stringify(result), "I AMERE")
-        })
-        .catch(error => console.error(error));
-    } catch (error) {
-      console.log('Logout error:', error.message);
-    }
-  };
+  const CheckTokenValidation = () =>
+    dispatch(CheckSessionAction('phone dashboard', () => props.logoutPress()));
 
 
   useFocusEffect(

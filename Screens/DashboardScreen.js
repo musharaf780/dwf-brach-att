@@ -6,8 +6,7 @@ import { AppState } from 'react-native';
 import { useDispatch } from 'react-redux';
 import { useCallback } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
-import ApiConstants from '../Constants/ApiConstants';
-import { DiagnosticType, logEvent } from '../Diagnostics';
+import { CheckSessionAction } from '../Store/Actions/SessionAction';
 import { uploadDiagnosticLogs } from '../Diagnostics/upload';
 
 const SplashScreen = props => {
@@ -15,39 +14,13 @@ const SplashScreen = props => {
   const dispatch = useDispatch();
 
 
-  const CheckTokenValidation = () => {
-
-    try {
-      const myHeaders = new Headers();
-      myHeaders.append('Authorization', `Bearer ${loginSuccess.access_token}`);
-
-      const requestOptions = {
-        method: 'GET',
-        headers: myHeaders,
-        redirect: 'follow',
-      };
-
-      fetch(
-        `${ApiConstants.BaseUrl}/employee/hit_token`,
-        requestOptions,
-      )
-        .then(async response => {
-          const result = await response.json().catch(() => null);
-          if (response.status !== 200) {
-            logEvent(DiagnosticType.SESSION_CHECK_FAILED, {
-              checked_by: 'DashboardScreen',
-              status: response.status,
-            });
-            dispatch(AuthAction.UserLogoutAction(loginSuccess?.user_id, loginSuccess?.access_token));
-            props.navigation.replace('LoginScreen');
-          }
-          console.log(response.status, JSON.stringify(result), "I AMERE")
-        })
-        .catch(error => console.error(error));
-    } catch (error) {
-      console.log('Logout error:', error.message);
-    }
-  };
+  const CheckTokenValidation = () =>
+    dispatch(
+      CheckSessionAction('DashboardScreen', () => {
+        dispatch(AuthAction.UserLogoutAction(loginSuccess?.user_id, loginSuccess?.access_token));
+        props.navigation.replace('LoginScreen');
+      }),
+    );
 
   useFocusEffect(
     useCallback(() => {

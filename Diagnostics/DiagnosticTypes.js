@@ -18,6 +18,7 @@ export const DiagnosticType = Object.freeze({
   // Session
   LOGOUT: 'LOGOUT',
   SESSION_CHECK_FAILED: 'SESSION_CHECK_FAILED',
+  SESSION_REFRESH_FAILED: 'SESSION_REFRESH_FAILED',
 
   // Attendance
   POPUP_OPENED: 'POPUP_OPENED',

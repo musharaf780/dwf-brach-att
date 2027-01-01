@@ -47,6 +47,10 @@ let dbs;
 let delay;
 let employeeReads;
 let failSql;
+let serverStatus;
+let validToken;
+let refresh;
+let calls;
 const native = {
   open: ({ name }, ok) => {
     dbs[name] = new DatabaseSync(':memory:');
@@ -93,6 +97,7 @@ describe.each([
   ['tablet', true],
   ['phone', false],
 ])('%s', (name, isTablet) => {
+  let mount, store, screens;
   let React, act, tree, Popup, Tile, resume, posts, push, Toast;
   const advance = ms => act(() => jest.advanceTimersByTimeAsync(ms));
   const popup = () => tree.root.findByType(Popup).props;
@@ -134,6 +139,11 @@ describe.each([
     dbs = {};
     delay = () => 1;
     failSql = null;
+    serverStatus = 200;
+    validToken = null;
+    refresh = null;
+    calls = [];
+    screens = [];
     posts = [];
     push = async () => ({ record_id: 1 });
     mockPermission = async () => 'granted';
@@ -146,13 +156,29 @@ describe.each([
     RN.AppState.currentState = 'active';
     jest.spyOn(RN.AppState, 'addEventListener').mockImplementation((e, fn) => {
       listeners.push(fn);
-      return { remove() {} };
+      return { remove: () => listeners.splice(listeners.indexOf(fn), 1) };
     });
     resume = () =>
       act(async () => {
-        ['background', 'active'].forEach(s => listeners.forEach(f => f(s)));
+        ['background', 'active'].forEach(s => [...listeners].forEach(f => f(s)));
       });
     global.fetch = async (url, options) => {
+      if (serverStatus !== 200) {
+        return {
+          status: serverStatus,
+          ok: false,
+          json: async () => {
+            throw new SyntaxError('HTML error page');
+          },
+        };
+      }
+      const headers = new Headers(options?.headers);
+      const token = headers.get('Authorization')?.replace('Bearer ', '');
+      calls.push({ url, token });
+      if (url.includes('/oauth2/token')) return refresh();
+      if (validToken && token !== validToken) {
+        return { status: 401, ok: false, json: async () => ({}) };
+      }
       let body = { success: true, data: { take_branch_attendance: true } };
       if (url.includes('push_offline_attendance_new')) {
         const sent = JSON.parse(options.body).off_att_vals;
@@ -183,30 +209,34 @@ describe.each([
     E.insertEmployeeList(
       [1, 2].map(id => ({ id, name: `EMP${id}`, value: `EMP${id}` })),
     );
+    const authDB = require('../DB/AuthDatabse');
+    authDB.initAuthDB();
+    authDB.saveAuthData({ user_id: 1, access_token: 't', refresh_token: 'r' });
     await jest.advanceTimersByTimeAsync(100);
 
     const auth = require('../Store/Reducers/AuthReducer').default;
-    const store = redux.createStore(
+    store = redux.createStore(
       redux.combineReducers({
         auth,
         employee: require('../Store/Reducers/EmployeeDataReducer').default,
       }),
       {
-        auth: { isTablet, loginSuccess: { user_id: 1, access_token: 't' } },
+        auth: { isTablet, loginSuccess: { user_id: 1, access_token: 't', refresh_token: 'r' } },
       },
       redux.applyMiddleware(require('redux-thunk').default),
     );
-    await act(async () => {
+    mount = () => act(async () => {
       tree = T.create(
         React.createElement(
           require('react-redux').Provider,
           { store },
           React.createElement(Dashboard, {
-            navigation: { replace() {}, navigate() {} },
+            navigation: { replace: s => screens.push(s), navigate() {} },
           }),
         ),
       );
     });
+    await mount();
     await advance(200);
     posts.length = 0;
     employeeReads = 0;
@@ -215,6 +245,169 @@ describe.each([
   afterEach(async () => {
     await act(async () => tree.unmount());
     jest.useRealTimers();
+  });
+
+  test.each([400, 403, 404, 405, 408, 429, 500, 502, 503, 504])(
+    'server answers %s: user stays logged in',
+    async status => {
+      const stillLoggedIn = () => {
+        expect(store.getState().auth.loginSuccess).toBeTruthy();
+        expect(screens).toEqual([]);
+        expect(tiles()).toHaveLength(2);
+      };
+      // Tapping an employee, as on a tablet it checks the session too.
+      serverStatus = status;
+      await tap(0);
+      await advance(1000);
+      stillLoggedIn();
+      // Opening the app.
+      await act(async () => tree.unmount());
+      await mount();
+      await advance(1000);
+      stillLoggedIn();
+    },
+  );
+
+  test('the Logout button still logs out, also when the server is down', async () => {
+    serverStatus = 503;
+    const Dashboard = isTablet
+      ? require('../Components/Dashboard/DashboardLandcape').default
+      : require('../Components/Dashboard/DashboardPortrait').default;
+    await act(async () => tree.root.findByType(Dashboard).props.logoutPress());
+    await advance(1000);
+    expect(store.getState().auth.loginSuccess).toBeNull();
+    expect(screens).toEqual(['LoginScreen']);
+  });
+
+  describe('expired token', () => {
+    const answer = (status, body) => async () => {
+      await wait(100);
+      return { status, ok: status === 200, json: async () => body };
+    };
+    const refreshes = () => calls.filter(c => c.url.includes('/oauth2/token'));
+    const session = () => store.getState().auth.loginSuccess;
+    const savedTokens = () => ({
+      ...dbs['authsuccess.db']
+        .prepare('SELECT access_token, refresh_token FROM auth')
+        .get(),
+    });
+    const open = async () => {
+      await act(async () => tree.unmount());
+      calls = [];
+      await mount();
+      await advance(1000);
+    };
+
+    test('is refreshed once, saved, and used to push attendance', async () => {
+      push = async () => ({ error: 'server down' });
+      await checkIn(0);
+      push = async () => ({ record_id: 1 });
+      validToken = 't2';
+      refresh = answer(200, {
+        success: true,
+        access_token: 't2',
+        refresh_token: 'r2',
+      });
+      await open();
+      expect(refreshes()).toHaveLength(1);
+      expect(refreshes()[0].url).toContain('refresh_token=r&');
+      expect(session()).toMatchObject({ user_id: 1, access_token: 't2' });
+      expect(savedTokens()).toEqual({ access_token: 't2', refresh_token: 'r2' });
+      expect(screens).toEqual([]);
+      expect(tiles()).toHaveLength(2);
+      expect(pending()).toHaveLength(0);
+
+      // Coming back to the app later uses the new token too.
+      await advance(10000);
+      calls = [];
+      await checkIn(1);
+      await resume();
+      await advance(1000);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every(c => c.token === 't2')).toBe(true);
+      expect(pending()).toHaveLength(0);
+    });
+
+    test.each([400, 401])(
+      'refresh refused with %s: goes to Login once, attendance is kept',
+      async status => {
+        push = async () => ({ error: 'server down' });
+        await checkIn(0);
+        validToken = 't2';
+        refresh = answer(status, { error: 'invalid_grant', success: false });
+        await open();
+        expect(refreshes()).toHaveLength(1);
+        expect(session()).toBeNull();
+        expect(screens).toEqual(['LoginScreen']);
+        expect(messages()).toContain('Please log in again.');
+        expect(pending()).toHaveLength(1);
+      },
+    );
+
+    test.each([403, 404, 429, 500])(
+      'refresh answers %s: stays logged in',
+      async status => {
+        validToken = 't2';
+        refresh = answer(status, null);
+        await open();
+        expect(session()).toMatchObject({ access_token: 't' });
+        expect(screens).toEqual([]);
+      },
+    );
+
+    test.each([
+      ['server down', answer(503, null)],
+      [
+        'no connection',
+        async () => {
+          throw new TypeError('Network request failed');
+        },
+      ],
+    ])('refresh fails, %s: stays logged in and retries', async (_, fail) => {
+      validToken = 't2';
+      refresh = fail;
+      await open();
+      expect(session()).toMatchObject({ access_token: 't' });
+      expect(screens).toEqual([]);
+      refresh = answer(200, {
+        success: true,
+        access_token: 't2',
+        refresh_token: 'r2',
+      });
+      await open();
+      expect(session()).toMatchObject({ access_token: 't2' });
+    });
+
+    test('new token refused too: stays logged in without looping', async () => {
+      validToken = 'never';
+      refresh = answer(200, {
+        success: true,
+        access_token: 't2',
+        refresh_token: 'r2',
+      });
+      await open();
+      await advance(10000);
+      expect(refreshes()).toHaveLength(1);
+      expect(session()).toMatchObject({ access_token: 't2' });
+      expect(screens).toEqual([]);
+    });
+
+    test('logging out during a refresh does not log back in', async () => {
+      validToken = 't2';
+      refresh = answer(200, {
+        success: true,
+        access_token: 't2',
+        refresh_token: 'r2',
+      });
+      await act(async () => tree.unmount());
+      await mount();
+      await advance(20);
+      await act(async () => {
+        store.dispatch({ type: 'USER_LOGOUT' });
+      });
+      await advance(1000);
+      expect(session()).toBeNull();
+    });
   });
 
   test('employee list is not reloaded while nothing happens', async () => {
