@@ -77,7 +77,7 @@ const SplashScreen = props => {
         androidStoreURL:
           'https://play.google.com/store/apps/details?id=com.dwfbranchatt',
       });
-      console.log(JSON.stringify(check))
+
 
       if (check.result === 'new') {
         setUpdateModal(true);

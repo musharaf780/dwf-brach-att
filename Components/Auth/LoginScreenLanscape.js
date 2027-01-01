@@ -27,8 +27,8 @@ const LoginScreenLandscape = props => {
   const [secure, setSecure] = useState(false);
   const dispatch = useDispatch();
   const [formfields, setFormfields] = useState({
-    email: 'dammamrd@juicetime.com.sa',
-    password: 'Dammam@1',
+    email: '',
+    password: '',
   });
 
   const LoginHandler = () => {
